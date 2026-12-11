@@ -1,0 +1,199 @@
+{{define "main.html"}}
+<div class="card" data-title="Nginx IP 访问统计">
+
+  <div class="toolbar">
+    <div class="tb-left">
+      <span class="tag"><svg class="ico"><use href="#i-clock"></use></svg>{{.RangeLabel}}</span>
+      <span class="tag dim">{{.TzLabel}}</span>
+      {{if .Agg.Files}}<span class="tag dim"><svg class="ico"><use href="#i-server"></use></svg>{{.Agg.Files}} 个日志文件</span>{{end}}
+      {{if .Agg.Bad}}<span class="tag warn" title="无法按访问日志格式解析的行"><svg class="ico"><use href="#i-alert"></use></svg>忽略 {{num .Agg.Bad}} 行</span>{{end}}
+    </div>
+    <div class="tb-right">
+      <span class="tag ghost">{{.Nfmt .Agg.Scanned}} 行 / {{.Agg.SpendMs}}ms</span>
+      <a class="icon-btn" href="/?{{.Q.Encode}}" title="重新解析并刷新" rel="nofollow"><svg class="ico"><use href="#i-refresh"></use></svg></a>
+    </div>
+  </div>
+
+  <div class="filters" id="filters-wrap">
+    <form class="filters-form" id="filters" method="get" action="/">
+      <div class="frow">
+        <span class="flabel"><svg class="ico"><use href="#i-calendar"></use></svg>时间</span>
+        <div class="chips">
+          <a class="chip{{if eq .F.Range "today"}} on{{end}}" href="{{.URL "range" "today" "from" "" "to" "" "page" ""}}">今天</a>
+          <a class="chip{{if eq .F.Range "yesterday"}} on{{end}}" href="{{.URL "range" "yesterday" "from" "" "to" "" "page" ""}}">昨天</a>
+          <a class="chip{{if eq .F.Range "3d"}} on{{end}}" href="{{.URL "range" "3d" "from" "" "to" "" "page" ""}}">近 3 天</a>
+          <a class="chip{{if eq .F.Range "7d"}} on{{end}}" href="{{.URL "range" "7d" "from" "" "to" "" "page" ""}}">近 7 天</a>
+          <a class="chip{{if eq .F.Range "14d"}} on{{end}}" href="{{.URL "range" "14d" "from" "" "to" "" "page" ""}}">近 14 天</a>
+          <a class="chip{{if eq .F.Range "30d"}} on{{end}}" href="{{.URL "range" "30d" "from" "" "to" "" "page" ""}}">近 30 天</a>
+          <a class="chip{{if eq .F.Range "all"}} on{{end}}" href="{{.URL "range" "all" "from" "" "to" "" "page" ""}}">全部</a>
+        </div>
+        <div class="dates">
+          <input type="date" name="from" value="{{.F.From}}" aria-label="起始日期" data-tag="自定义">
+          <span class="arrow">→</span>
+          <input type="date" name="to" value="{{.F.To}}" aria-label="结束日期">
+          <span class="chip{{if eq .F.Range "custom"}} on{{end}}">自定义</span>
+        </div>
+      </div>
+
+      <div class="frow">
+        <span class="flabel"><svg class="ico"><use href="#i-filter"></use></svg>条件</span>
+        <label class="sel">
+          <span>服务</span>
+          <select name="service">
+            <option value="">全部服务</option>
+            {{range .ServiceOps}}<option value="{{.Name}}"{{if eq $.F.Service .Name}} selected{{end}}>{{.Name}}（{{num .Count}}）</option>{{end}}
+          </select>
+        </label>
+        <label class="sel">
+          <span>地区</span>
+          <select name="region">
+            <option value="">全部地区</option>
+            {{range .RegionOps}}<option value="{{.Name}}"{{if eq $.F.Region .Name}} selected{{end}}>{{.Name}}（{{num .Count}}）</option>{{end}}
+          </select>
+        </label>
+        <label class="search">
+          <svg class="ico"><use href="#i-search"></use></svg>
+          <input type="search" name="q" value="{{.F.Q}}" placeholder="搜索 IP / 属地 / 服务，按 / 聚焦" autocomplete="off" spellcheck="false">
+          {{if .F.Q}}<a class="clear" href="{{.URL "q" "" "page" ""}}" title="清空搜索"><svg class="ico"><use href="#i-x"></use></svg></a>{{end}}
+        </label>
+        <label class="sel">
+          <span>每页</span>
+          <select name="page_size">
+            <option value="25"{{if eq .F.Size 25}} selected{{end}}>25</option>
+            <option value="50"{{if eq .F.Size 50}} selected{{end}}>50</option>
+            <option value="100"{{if eq .F.Size 100}} selected{{end}}>100</option>
+            <option value="200"{{if eq .F.Size 200}} selected{{end}}>200</option>
+            <option value="500"{{if eq .F.Size 500}} selected{{end}}>500</option>
+            <option value="1000"{{if eq .F.Size 1000}} selected{{end}}>1000</option>
+          </select>
+        </label>
+        <button class="btn" type="submit">应用</button>
+        <a class="btn ghost" href="{{.URL "range" "" "from" "" "to" "" "service" "" "region" "" "q" "" "page" ""}}">
+          <svg class="ico"><use href="#i-x"></use></svg>重置
+        </a>
+      </div>
+      <input type="hidden" name="sort" value="{{.F.Sort}}">
+      <input type="hidden" name="order" value="{{.F.Order}}">
+      <input type="hidden" name="font" value="{{.F.Font}}">
+      <input type="hidden" name="theme" value="{{.F.Theme}}">
+    </form>
+  </div>
+
+  {{if .Agg.Total}}
+  <div class="stats">
+    <div class="stat">
+      <svg class="ico s-ico"><use href="#i-activity"></use></svg>
+      <div><b>{{.Nfmt .Agg.Total}}</b><span>请求总数</span></div>
+    </div>
+    <div class="stat">
+      <svg class="ico s-ico"><use href="#i-users"></use></svg>
+      <div><b>{{.Nfmt .TotalRows}}</b><span>独立访客 IP</span></div>
+    </div>
+    <div class="stat">
+      <svg class="ico s-ico ok"><use href="#i-check"></use></svg>
+      <div><b>{{.Nfmt (index .Agg.Status 2)}}<i>/{{.Nfmt (index .Agg.Status 3)}}</i></b><span>2xx / 3xx</span></div>
+    </div>
+    <div class="stat{{if gt (index .Agg.Status 4) 0}} note{{end}}">
+      <svg class="ico s-ico warn"><use href="#i-alert"></use></svg>
+      <div><b>{{.Nfmt (index .Agg.Status 4)}}<i>/{{.Nfmt (index .Agg.Status 5)}}</i></b><span>4xx / 5xx</span></div>
+    </div>
+  </div>
+
+  {{if .Buckets}}
+  <section class="panel">
+    <h2><svg class="ico"><use href="#i-activity"></use></svg>流量趋势<span class="hint">点击柱体只看该时段</span></h2>
+    <div class="trend">
+      {{range .Buckets}}
+      <a class="tbar" href="{{.Href}}" title="{{.Sub}}：{{num .Total}} 次{{if .Err}}，{{num .Err}} 次 4xx/5xx{{end}}">
+        <span class="bar" style="height:{{.H}}%"><span class="seg" style="height:{{.EH}}%"></span></span>
+        <span class="tick">{{.Label}}</span>
+      </a>
+      {{end}}
+    </div>
+  </section>
+  {{end}}
+
+  {{if .RegionTop}}
+  <section class="panel">
+    <h2><svg class="ico"><use href="#i-globe"></use></svg>属地分布<span class="hint">按 IP 计次，基于 {{.Nfmt .TotalRows}} 个已命中 IP 的缓存属地</span></h2>
+    <div class="regions">
+      {{range .RegionTop}}
+      <a class="rbar{{if eq $.F.Region .Name}} on{{end}}" href="{{.Href}}" title="{{.Name}}：{{num .Count}} 次">
+        <span class="rname">{{.Name}}</span>
+        <span class="rtrack"><span class="rfill" style="width:{{.Pct}}%"></span></span>
+        <span class="rnum">{{num .Count}}</span>
+      </a>
+      {{end}}
+    </div>
+  </section>
+  {{end}}
+
+  {{if gt (len .ServiceOps) 1}}
+  <section class="panel">
+    <h2><svg class="ico"><use href="#i-server"></use></svg>服务分布<span class="hint">按日志行 host= 标注归类</span></h2>
+    <div class="regions">
+      {{range .ServiceOps}}
+      <a class="rbar{{if eq $.F.Service .Name}} on{{end}}" href="{{.Href}}" title="{{.Name}}：{{num .Count}} 次">
+        <span class="rname">{{.Name}}</span>
+        <span class="rtrack"><span class="rfill" style="width:{{.Pct}}%"></span></span>
+        <span class="rnum">{{num .Count}}</span>
+      </a>
+      {{end}}
+    </div>
+  </section>
+  {{end}}
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th class="col-rank">#</th>
+          <th width="150"><a class="th{{if eq .F.Sort "ip"}} on{{end}}" href="{{.SortURL "ip"}}">访客 IP<svg class="ico"><use href="#i-sort"></use></svg><em>{{.Arrow "ip"}}</em></a></th>
+          <th width="90"><a class="th{{if eq .F.Sort "count"}} on{{end}}" href="{{.SortURL "count"}}">次数<svg class="ico"><use href="#i-sort"></use></svg><em>{{.Arrow "count"}}</em></a></th>
+          <th><a class="th{{if eq .F.Sort "location"}} on{{end}}" href="{{.SortURL "location"}}">属地<svg class="ico"><use href="#i-sort"></use></svg><em>{{.Arrow "location"}}</em></a></th>
+          <th width="140"><a class="th{{if eq .F.Sort "service"}} on{{end}}" href="{{.SortURL "service"}}">服务<svg class="ico"><use href="#i-sort"></use></svg><em>{{.Arrow "service"}}</em></a></th>
+          <th width="76">API</th>
+        </tr>
+      </thead>
+      <tbody id="total-row" data-total="{{.QS.Total}}">
+        {{$off := sub (mul .F.Page .F.Size) .F.Size}}
+        {{range $i, $r := .Rows}}
+        <tr data-ip="{{$r.IP}}">
+          <td class="col-rank">{{add $off $i | inc}}</td>
+          <td class="ip-cell" title="点击复制">{{$r.IP}}</td>
+          <td class="count-cell" title="{{num $r.Count}} 次"><span class="minibar"><span style="width:{{$r.BarPct}}%"></span></span>{{num $r.Count}}</td>
+          <td class="loc-cell{{if eq $r.Status "pending"}} is-pending{{end}}{{if eq $r.Status "failed"}} is-failed{{end}}">
+            {{if eq $r.Status "pending"}}<span class="spinner"></span>查询中…{{else}}{{$r.Location}}{{end}}
+          </td>
+          <td class="svc-cell">{{$r.Service}}</td>
+          <td>{{if $r.APISrc}}<a class="api-badge" href="https://github.com/VincentZyuApps/ip-info-api" target="_blank" rel="noopener noreferrer" title="IP 属地查询服务">{{$r.APISrc}}</a>{{else}}<span class="api-badge none">-</span>{{end}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+
+  <div class="pager">
+    <a class="pg{{if not .HasPrev}} off{{end}}" href="{{.URL "page" (itoa .PrevPage)}}">上一页</a>
+    {{range .PageWindow}}<a class="pg{{if eq . $.F.Page}} on{{end}}" href="{{$.URL "page" (itoa .)}}">{{.}}</a>{{end}}
+    <a class="pg{{if not .HasNext}} off{{end}}" href="{{.URL "page" (itoa .NextPage)}}">下一页</a>
+    <span class="pg-info">共 {{.Nfmt .TotalRows}} 个 IP · 第 {{.F.Page}} / {{.Pages}} 页</span>
+    {{if .ShowJump}}<label class="pg-jump">跳至 <input id="jump" type="number" min="1" max="{{.Pages}}" value="{{.F.Page}}"> 页</label>{{end}}
+  </div>
+  {{else}}
+  <div class="empty">
+    <svg class="ico big"><use href="#i-search"></use></svg>
+    <p>当前条件下没有访问记录</p>
+    <a class="btn" href="{{.URL "range" "all" "from" "" "to" "" "service" "" "region" "" "q" "" "page" ""}}">放宽筛选条件</a>
+  </div>
+  {{end}}
+
+  <div class="status-bar">
+    <div class="status-badge">
+      <span class="dot{{if .Running}} pulsing{{end}}" id="dot"></span>
+      <span id="status-txt">{{if .Running}}查询中 {{.QS.Done}} / {{.QS.Total}}{{else}}已加载完成{{end}}</span>
+    </div>
+    <div class="status-note">{{.Coverage}}</div>
+  </div>
+</div>
+{{end}}
