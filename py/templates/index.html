@@ -1,149 +1,371 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="{{ f.theme|go }}" data-font="{% if f.font == 'enabled' %}on{% else %}off{% endif %}">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="light dark">
 <title>Nginx IP 访问统计</title>
-<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
-{% if use_custom_font %}
-<style>
-@font-face { font-family: 'LXGW'; src: url('/static/font.ttf') format('truetype'); }
-body, body * { font-family: 'LXGW', sans-serif !important; }
-</style>
-{% endif %}
-<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v={{ version }}">
+<script>
+{# Go 的 html/template 会把 // 注释吞成空行，这里用模板注释保持逐字节一致 #}
+(function () {
+  try {
+    var d = document.documentElement, p = new URLSearchParams(location.search);
+    var t = localStorage.getItem('nr-theme') || p.get('theme') || 'system';
+    var f = p.get('font') || localStorage.getItem('nr-font') || 'on';
+    if (t === 'system') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    d.dataset.theme = t;
+    d.dataset.font = f === 'disabled' ? 'off' : f;
+    localStorage.setItem('nr-theme', p.get('theme') || localStorage.getItem('nr-theme') || 'system');
+    localStorage.setItem('nr-font', f === 'disabled' ? 'off' : f);
+  } catch (e) {}
+})();
+</script>
+<link rel="stylesheet" href="/static/style.css?v={{ version }}">
 </head>
 <body>
+
+{# 内联图标 sprite：零外部依赖，currentColor 自动跟随主题 #}
+<svg class="sprite" aria-hidden="true" focusable="false"><defs>
+<symbol id="i-calendar" viewBox="0 0 24 24"><path d="M4 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M9 3v4M15 3v4M4 11h16"/></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18"/><path d="M12 7.5V12l3 2"/></symbol>
+<symbol id="i-server" viewBox="0 0 24 24"><path d="M4 5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/><path d="M4 15a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/><path d="M8 7h.01M8 17h.01"/></symbol>
+<symbol id="i-globe" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14"/><path d="M20.5 20.5 16.2 16.2"/></symbol>
+<symbol id="i-x" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+<symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9.5l6 6 6-6"/></symbol>
+<symbol id="i-sort" viewBox="0 0 24 24"><path d="M8 10l4-4 4 4M8 14l4 4 4-4"/></symbol>
+<symbol id="i-type" viewBox="0 0 24 24"><path d="M5 7V5h14v2M12 5v14M9 19h6"/></symbol>
+<symbol id="i-sun" viewBox="0 0 24 24"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8"/><path d="M12 2v2M12 20v2M4.9 4.9l1.5 1.5M17.6 17.6l1.5 1.5M2 12h2M20 12h2M4.9 19.1l1.5-1.5M17.6 6.4l1.5-1.5"/></symbol>
+<symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14.6A8.6 8.6 0 1 1 9.4 3.5a6.6 6.6 0 0 0 11.1 11.1z"/></symbol>
+<symbol id="i-monitor" viewBox="0 0 24 24"><path d="M4 5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/><path d="M9 20h6M12 16v4"/></symbol>
+<symbol id="i-github" viewBox="0 0 24 24"><path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2c2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2a4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.6 5.4 2.9 5.4 2.9a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.3c0 4.6 2.7 5.7 5.5 6c-.6.6-.6 1.2-.5 2v3.5"/></symbol>
+<symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4.5 21 19H3z"/><path d="M12 10v4M12 17h.01"/></symbol>
+<symbol id="i-hash" viewBox="0 0 24 24"><path d="M4 9h16M4 15h16M10 4 8 20M16 4l-2 16"/></symbol>
+<symbol id="i-users" viewBox="0 0 24 24"><path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7"/><path d="M3 20a6 6 0 0 1 12 0M16.5 5.5a3.5 3.5 0 0 1 0 7M18 20a6 6 0 0 0-2.2-4.6"/></symbol>
+<symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/></symbol>
+<symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7"/><path d="M20.5 4v5h-5"/></symbol>
+<symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6"/><path d="M20 4l-8.5 8.5"/><path d="M19 14v4a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></symbol>
+<symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 5h16l-6.5 8v6l-3-2v-4z"/></symbol>
+</defs></svg>
+
 <div class="container">
   <div class="header">
     <h1>Nginx 访问统计</h1>
-    <p>访客 IP 属地查询</p>
-    <p style="font-size:12px;color:#c8e6c9;margin-top:8px">
-      {{ log_path }}{% if log_mtime %}  ·  {{ log_mtime }}{% endif %}
-    </p>
-  </div>
-  <div class="card">
-    <div class="toolbar">
-      <div class="log-wrap">
-        <button class="log-btn" id="log-btn">日志 {{ all_log_files|length }} 个</button>
-        <div class="log-menu" id="log-menu">
-          {% for key, label, filename, date in all_log_files %}
-          <a class="{{ 'active' if current_logfile == key else '' }}"
-             href="/?logfile={{ key }}&sort={{ current_sort }}&order={{ current_order }}&font={{ 'enabled' if use_custom_font else 'disabled' }}">{{ label }}</a>
-          {% endfor %}
-        </div>
-      </div>
-      <div class="toolbar-right">
-        <a class="{{ 'sort-active' if current_sort=='ip' else 'sort-inactive' }}"
-           href="/?logfile={{ current_logfile }}&sort=ip&order={{ 'desc' if current_sort=='ip' and current_order=='asc' else 'asc' }}&font={{ 'enabled' if use_custom_font else 'disabled' }}">IP {{ '↓' if current_sort=='ip' and current_order=='desc' else '↑' }}</a>
-        <a class="{{ 'sort-active' if current_sort=='count' else 'sort-inactive' }}"
-           href="/?logfile={{ current_logfile }}&sort=count&order={{ 'desc' if current_sort=='count' and current_order=='asc' else 'asc' }}&font={{ 'enabled' if use_custom_font else 'disabled' }}">次数 {{ '↓' if current_sort=='count' and current_order=='desc' else '↑' }}</a>
-        <span class="sep"></span>
-        <a class="{{ 'sort-active' if use_custom_font else 'sort-inactive' }}"
-           href="/?logfile={{ current_logfile }}&sort={{ current_sort }}&order={{ current_order }}&font={{ 'disabled' if use_custom_font else 'enabled' }}">字体{{ ' ✓' if use_custom_font else '' }}</a>
-      </div>
-    </div>
-
-    {% if data %}
-    <table>
-      <thead><tr><th width="140">访客 IP</th><th width="80">次数</th><th>属地</th><th width="80">API</th></tr></thead>
-      <tbody>
-        {% for item in data %}
-        <tr data-ip="{{ item.ip }}">
-          <td class="ip-cell">{{ item.ip }}</td>
-          <td class="count-cell">{{ item.count }}</td>
-          <td>
-            {% if item.status == 'pending' %}
-            <span class="spinner"></span><span class="pending-txt">查询中...</span>
-            {% else %}
-            {{ item.location }}
-            {% endif %}
-          </td>
-          <td><span class="api-badge">{{ item.api_source }}</span></td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-    {% else %}
-    <div style="text-align:center;padding:60px;color:#999">暂无访问记录</div>
-    {% endif %}
-
-    <div class="status-bar">
-      <div class="status-badge">
-        <span class="dot {{ 'pulsing' if running else '' }}" id="dot"></span>
-        <span id="status-txt">
-          {% if running %}查询中 0 / {{ qs.total }}{% else %}已加载完成{% endif %}
-        </span>
-      </div>
+    <p>访客 IP 属地与流量分布</p>
+    <div class="corner">
+      <button id="theme-btn" class="ghost-btn" type="button" title="切换主题">
+        <svg class="ico"><use id="theme-ico" href="#i-monitor"></use></svg>
+        <span id="theme-txt">跟随系统</span>
+      </button>
+      <button id="font-btn" class="ghost-btn" type="button" title="正文字体">
+        <svg class="ico"><use href="#i-type"></use></svg>
+        <span id="font-txt">{% if f.font == 'enabled' %}霞鹜字体{% else %}系统字体{% endif %}</span>
+      </button>
+      <a class="ghost-btn" href="https://github.com/VincentZyuApps/nginx-report" target="_blank"
+         rel="noopener noreferrer" title="GitHub 仓库">
+        <svg class="ico"><use href="#i-github"></use></svg>
+      </a>
     </div>
   </div>
-  <div class="footer">缓存有效期 30 天 · SQLite 本地存储</div>
+
+  <div class="card" id="card">{% include "main.html" %}</div>
+
+  <div class="footer">缓存有效期 30 天 · SQLite 本地存储 · Python Edition {{ version }}</div>
 </div>
 
 <script>
-(function(){
-  // 下拉菜单
-  const btn = document.getElementById('log-btn');
-  const menu = document.getElementById('log-menu');
-  btn.addEventListener('click', () => menu.classList.toggle('show'));
-  document.addEventListener('click', e => { if (!btn.contains(e.target) && !menu.contains(e.target)) menu.classList.remove('show'); });
+(function () {
+  'use strict';
+  var card = document.getElementById('card');
+  var root = document.documentElement;
 
-  // 行点击复制 IP
-  document.querySelectorAll('tr[data-ip]').forEach(row => {
-    row.addEventListener('click', () => {
-      const ip = row.dataset.ip;
-      navigator.clipboard?.writeText(ip).then(() => {
-        const cell = row.querySelector('.ip-cell');
-        const orig = cell.textContent;
-        cell.textContent = '已复制!';
-        cell.style.color = '#009639';
-        setTimeout(() => { cell.textContent = orig; cell.style.color = ''; }, 1200);
+  {# ---------- 局部刷新：只换 .card 内容，页面骨架不动，避免整页重载的黑屏闪烁 #} 
+  function partialURL(u) {
+    var url = new URL(u, location.href);
+    if (url.pathname === '/' || url.pathname === '') url.pathname = '/partial';
+    return url;
+  }
+  var busy = null;
+  function render(html, url, push, keep) {
+    var old = card;
+    var at = scrollY;
+    function swap() {
+      var tmp = document.createElement('div');
+      tmp.innerHTML = html;
+      var next = tmp.firstElementChild;
+      if (!next) return;
+      next.id = 'card';
+      old.replaceWith(next);
+      card = next;
+      if (url) {
+        if (push) history.pushState({}, '', url);
+        document.title = next.dataset.title || document.title;
+        {# 排序和筛选留在原位，只有翻页把表头带到视口顶部；末尾兜底是内容变短后不悬空在空白处 #}
+        var wrap = next.querySelector('.table-wrap');
+        var target = !keep && wrap ? wrap.getBoundingClientRect().top + scrollY - 12 : at;
+        var maxY = Math.max(0, document.documentElement.scrollHeight - innerHeight);
+        scrollTo(0, Math.max(0, Math.min(target, maxY)));
+      }
+      bind();
+    }
+    if (document.startViewTransition && !reduced()) document.startViewTransition(swap);
+    else swap();
+  }
+  function nav(u, push, keep) {
+    var target = new URL(u, location.href);
+    if (target.pathname === '/partial') target.pathname = '/';
+    var url = partialURL(target.pathname + target.search);
+    if (busy) busy.abort();
+    busy = new AbortController();
+    card.classList.add('busy');
+    var started = Date.now();
+    var stay = keep !== false;
+    fetch(url.pathname + url.search, { headers: { 'X-Partial': '1' }, signal: busy.signal })
+      .then(function (r) { return r.text(); })
+      .then(function (html) {
+        {# 至少让 busy 动效可见，避免本地极快解析时状态栏一闪而过 #}
+        var wait = Math.max(0, 140 - (Date.now() - started));
+        setTimeout(function () { render(html, target.pathname + target.search, push !== false, stay); }, wait);
+      })
+      .catch(function (e) { if (e && e.name !== 'AbortError') location.href = target.pathname + target.search; })
+      .then(function () { card.classList.remove('busy'); busy = null; });
+  }
+  addEventListener('popstate', function () { nav(location.pathname + location.search, false); });
+
+  function reduced() {
+    return matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }
+
+  {# ---------- 筛选表单 ---------- #} 
+  function formParams() {
+    var p = new URLSearchParams(location.search);
+    var f = card.querySelector('#filters');
+    if (!f) return p;
+    new FormData(f).forEach(function (v, k) {
+      v = String(v).trim();
+      if (v) p.set(k, v); else p.delete(k);
+    });
+    p.delete('page');
+    return p;
+  }
+  function bindFilters() {
+    var f = card.querySelector('#filters');
+    if (!f) return;
+    var q = f.querySelector('[name=q]');
+    var timer = null;
+    f.addEventListener('change', function (e) {
+      if (e.target === q) return;
+      nav('?' + formParams().toString());
+    });
+    f.addEventListener('input', function (e) {
+      if (e.target !== q) return;
+      clearTimeout(timer);
+      timer = setTimeout(function () { nav('?' + formParams().toString()); }, 300);
+    });
+    f.addEventListener('submit', function (e) { e.preventDefault(); nav('?' + formParams().toString()); });
+  }
+
+  {# ---------- 主题：浅色 / 深色 / 跟随系统；字体：霞鹜 / 系统 ---------- #} 
+  var FTEXT = { on: '霞鹜字体', off: '系统字体' };
+  function syncFontLabel() {
+    var on = root.dataset.font === 'on';
+    var t = document.getElementById('font-txt'), b = document.getElementById('font-btn');
+    if (t) t.textContent = FTEXT[on ? 'on' : 'off'];
+    if (b) {
+      b.title = '正文字体：' + FTEXT[on ? 'on' : 'off'] + '（点击切换）';
+      b.classList.toggle('on', on);
+    }
+  }
+  var THEMES = ['light', 'dark', 'system'];
+  var TICON = { light: '#i-sun', dark: '#i-moon', system: '#i-monitor' };
+  var TTEXT = { light: '浅色', dark: '深色', system: '跟随系统' };
+  function themePref() {
+    return new URLSearchParams(location.search).get('theme') || localStorage.getItem('nr-theme') || 'system';
+  }
+  function applyTheme(pref) {
+    try { localStorage.setItem('nr-theme', pref); } catch (e) {}
+    var eff = pref === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : pref;
+    function set() {
+      root.dataset.theme = eff;
+      var ico = document.getElementById('theme-ico'), txt = document.getElementById('theme-txt');
+      if (ico) ico.setAttribute('href', TICON[pref]);
+      if (txt) txt.textContent = TTEXT[pref];
+      var btn = document.getElementById('theme-btn');
+      if (btn) btn.title = '主题：' + TTEXT[pref] + '（点击切换）';
+    }
+    if (document.startViewTransition && !reduced()) document.startViewTransition(set); else set();
+  }
+  function syncURLParam(key, val) {
+    var p = new URLSearchParams(location.search);
+    p.set(key, val);
+    history.replaceState({}, '', '?' + p.toString());
+  }
+  function initCorner() {
+    var tb = document.getElementById('theme-btn'), fb = document.getElementById('font-btn');
+    if (tb && !tb.dataset.on) {
+      tb.dataset.on = '1';
+      tb.addEventListener('click', function () {
+        var next = THEMES[(THEMES.indexOf(themePref()) + 1) % THEMES.length];
+        syncURLParam('theme', next);
+        applyTheme(next);
+      });
+    }
+    if (fb && !fb.dataset.on) {
+      fb.dataset.on = '1';
+      fb.addEventListener('click', function () {
+        var on = root.dataset.font !== 'on';
+        function set() {
+          root.dataset.font = on ? 'on' : 'off';
+          try { localStorage.setItem('nr-font', on ? 'on' : 'off'); } catch (e) {}
+          syncFontLabel();
+        }
+        if (document.startViewTransition && !reduced()) document.startViewTransition(set); else set();
+        syncURLParam('font', on ? 'enabled' : 'disabled');
+      });
+    }
+    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function () {
+      if (themePref() === 'system') applyTheme('system');
+    });
+  }
+
+  {# ---------- 行内交互 + 属地轮询 ---------- #} 
+  var pending = new Set(), pollTimer = 0, pollFail = 0, resolved = 0, refreshed = false;
+  function bindRows() {
+    card.querySelectorAll('tr[data-ip]').forEach(function (row) {
+      if (row.dataset.bound) return;
+      row.dataset.bound = '1';
+      row.addEventListener('click', function (e) {
+        if (e.target.closest('a,button,input,select')) return;
+        var ip = row.dataset.ip, cell = row.querySelector('.ip-cell');
+        if (!navigator.clipboard || !cell) return;
+        navigator.clipboard.writeText(ip).then(function () {
+          var orig = cell.textContent;
+          cell.textContent = '已复制';
+          cell.classList.add('copied');
+          setTimeout(function () { cell.textContent = orig; cell.classList.remove('copied'); }, 900);
+        }, function () {});
       });
     });
-  });
-
-  // 轮询 pending
-  const pending = new Set();
-  document.querySelectorAll('tr[data-ip]').forEach(row => {
-    if (row.querySelector('.spinner')) pending.add(row.dataset.ip);
-  });
-  if (!pending.size) return;
-
-  async function poll() {
-    try {
-      const [st, locs] = await Promise.all([
-        fetch('/status').then(r => r.json()),
-        fetch('/locations?ips=' + encodeURIComponent([...pending].join(','))).then(r => r.json())
-      ]);
-      const dot = document.getElementById('dot');
-      const txt = document.getElementById('status-txt');
-      if (st.running) {
-        dot.className = 'dot pulsing';
-        let s = `查询中 ${st.done} / ${st.total}`;
-        if (st.api) s += `  ${st.api}`;
-        if (st.retry > 0) s += `  第${st.retry+1}次`;
-        if (st.next_retry > 0) s += `  等待${st.next_retry}s`;
-        txt.textContent = s;
-      } else {
-        dot.className = 'dot';
-        txt.textContent = '已加载完成';
-      }
-      for (const [ip, info] of Object.entries(locs)) {
-        const row = document.querySelector(`tr[data-ip="${ip}"]`);
-        if (row) {
-          row.cells[2].innerHTML = info.location;
-          row.cells[3].innerHTML = `<span class="api-badge">${info.api_source}</span>`;
-          pending.delete(ip);
-        }
-      }
-    } catch(e) {}
-    if (pending.size > 0) setTimeout(poll, 1000);
   }
-  poll();
+  function bindPending() {
+    pending = new Set();
+    resolved = 0;
+    refreshed = false;
+    card.querySelectorAll('tr[data-ip]').forEach(function (row) {
+      if (row.querySelector('.spinner')) pending.add(row.dataset.ip);
+    });
+    clearTimeout(pollTimer);
+    if (pending.size) poll(); else setStatus(false);
+  }
+  function setStatus(running) {
+    var dot = document.getElementById('dot'), txt = document.getElementById('status-txt');
+    if (dot) dot.className = 'dot' + (running ? ' pulsing' : '');
+    if (txt && !running) txt.textContent = '已加载完成';
+  }
+  function poll() {
+    if (!pending.size) return;
+    Promise.all([
+      fetch('/status').then(function (r) { return r.json(); }),
+      fetch('/locations?ips=' + encodeURIComponent(Array.from(pending).join(','))).then(function (r) { return r.json(); })
+    ]).then(function (res) {
+      var st = res[0], locs = res[1];
+      pollFail = 0;
+      var dot = document.getElementById('dot'), txt = document.getElementById('status-txt');
+      if (dot && txt) {
+        dot.className = 'dot' + (st.running ? ' pulsing' : '');
+        var s = st.running ? ('查询中 ' + (st.done || 0) + ' / ' + (st.total || 0)) : '已加载完成';
+        if (st.running && st.api) s += '  ' + st.api;
+        if (st.running && st.retry > 0) s += '  第 ' + (st.retry + 1) + ' 次';
+        if (st.next_retry > 0) s += '  等待 ' + st.next_retry + 's';
+        txt.textContent = s;
+      }
+      Object.keys(locs || {}).forEach(function (ip) {
+        var info = locs[ip], row = card.querySelector('tr[data-ip="' + ip + '"]');
+        if (!row) { pending.delete(ip); return; }
+        if (info.status === 'pending') return;
+        var loc = row.querySelector('.loc-cell'), badge = row.querySelector('.api-badge');
+        if (loc) {
+          loc.classList.remove('is-pending');
+          loc.classList.toggle('is-failed', info.status !== 'done');
+          loc.textContent = info.location || '-';
+          loc.title = info.location || '-';
+        }
+        if (badge && info.api_source) {
+          var a = document.createElement('a');
+          a.className = 'api-badge';
+          a.href = 'https://github.com/VincentZyuApps/ip-info-api';
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.title = 'IP 属地查询服务';
+          a.textContent = info.api_source;
+          badge.replaceWith(a);
+        }
+        pending.delete(ip);
+        resolved++;
+      });
+    }).catch(function () {
+      if (++pollFail > 20) { pending.clear(); return; }
+    }).then(function () {
+      if (pending.size) { pollTimer = setTimeout(poll, 1200); return; }
+      {# 属地补齐后静默刷新一次，让分布图和卡片口径一致 #}
+      if (resolved > 0 && !refreshed) {
+        refreshed = true;
+        setTimeout(function () { nav(location.search, false); }, 800);
+      } else {
+        setStatus(false);
+      }
+    });
+  }
+
+  {# ---------- 全局绑定 ---------- #} 
+  function bind() {
+    bindFilters();
+    bindRows();
+    bindPending();
+    var box = card.querySelector('#log-box');
+    if (box && !box.dataset.on) {
+      box.dataset.on = '1';
+      var btn = box.querySelector('.log-btn');
+      btn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        box.classList.toggle('show');
+      });
+      document.addEventListener('click', function () { box.classList.remove('show'); });
+    }
+    var jump = card.querySelector('#jump');
+    if (jump && !jump.dataset.on) {
+      jump.dataset.on = '1';
+      jump.addEventListener('change', function () {
+        var p = new URLSearchParams(location.search);
+        p.set('page', jump.value);
+        nav('?' + p.toString(), true, false);
+      });
+    }
+  }
+  document.addEventListener('click', function (e) {
+    var a = e.target.closest('a');
+    if (!a || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+    var href = a.getAttribute('href') || '';
+    if (href === '' || href[0] !== '/' || a.target === '_blank' || a.hasAttribute('download')) return;
+    var url = new URL(href, location.href);
+    if (url.host !== location.host || (url.pathname !== '/' && url.pathname !== '/partial')) return;
+    e.preventDefault();
+    nav(url.pathname + url.search, true, !a.closest('.pager'));
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === '/' && !/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName)) {
+      var q = card.querySelector('[name=q]');
+      if (q) { e.preventDefault(); q.focus(); q.select(); }
+    }
+  });
+
+  initCorner();
+  applyTheme(themePref());
+  syncFontLabel();
+  bind();
 })();
 </script>
-<footer>
-  Powered by <a href="https://github.com/VincentZyuApps/nginx-report" target="_blank">nginx-report</a> · Python Version
-</footer>
 </body>
 </html>

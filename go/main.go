@@ -83,6 +83,9 @@ type DBRow struct {
 
 var ipCache = map[string]*DBRow{}
 
+// 后台查询协程写、请求处理读，没有锁的话 Go 会直接 fatal "concurrent map writes"。
+var cacheMu sync.RWMutex
+
 func initDB() {
 	os.MkdirAll(filepath.Dir(dbPath), 0755)
 	var err error
@@ -141,25 +144,44 @@ func loadIPCache() {
 		}
 		cache[ip] = &DBRow{Location: loc, APISrc: api, Failed: failed == 1, Country: c, Province: p, Isp: isp}
 	}
+	cacheMu.Lock()
 	ipCache = cache
+	cacheMu.Unlock()
 }
 
 func dbGet(ip string) (*DBRow, bool) {
+	cacheMu.RLock()
+	defer cacheMu.RUnlock()
 	r, ok := ipCache[ip]
 	return r, ok
+}
+
+// cacheEntries 取一份指针快照，让一次请求内的迭代视图保持一致。
+func cacheEntries() map[string]*DBRow {
+	cacheMu.RLock()
+	defer cacheMu.RUnlock()
+	out := make(map[string]*DBRow, len(ipCache))
+	for k, v := range ipCache {
+		out[k] = v
+	}
+	return out
 }
 
 func dbSet(ip, location, apiSource string) {
 	c, p, isp := normalizeLocation(location)
 	db.Exec("INSERT OR REPLACE INTO ip_cache VALUES (?,?,?,?,?,?,?,0)",
 		ip, location, apiSource, time.Now().Unix(), c, p, isp)
+	cacheMu.Lock()
 	ipCache[ip] = &DBRow{Location: location, APISrc: apiSource, Country: c, Province: p, Isp: isp}
+	cacheMu.Unlock()
 }
 
 func dbFail(ip string) {
 	db.Exec("INSERT OR REPLACE INTO ip_cache VALUES (?,?,?,?,?,?,?,1)",
 		ip, "", "", time.Now().Unix(), "", "", "")
+	cacheMu.Lock()
 	ipCache[ip] = &DBRow{Failed: true}
+	cacheMu.Unlock()
 }
 
 // backfillRegions 复用已缓存的文本属地补齐结构化列，纯字符串处理、不产生网络请求。
@@ -752,9 +774,13 @@ func buildAgg(files []LogFile, f filters, from, to int64) *Agg {
 	// 地区/关键词筛选先折成允许的 IP 集合，让卡片、图表、表格口径一致。
 	var allowed map[string]bool
 	needAllow := (f.Region != "" && f.Region != "all") || lq != ""
+	var cache map[string]*DBRow
+	if needAllow || f.Region == unknownRegion {
+		cache = cacheEntries()
+	}
 	if needAllow {
 		allowed = map[string]bool{}
-		for ip, r := range ipCache {
+		for ip, r := range cache {
 			if r == nil {
 				continue
 			}
@@ -812,7 +838,7 @@ func buildAgg(files []LogFile, f filters, from, to int64) *Agg {
 			}
 			if needAllow {
 				_, inSet := allowed[rec.IP]
-				if !inSet && f.Region == unknownRegion && ipCache[rec.IP] == nil {
+				if !inSet && f.Region == unknownRegion && cache[rec.IP] == nil {
 					inSet = true // 完全没有缓存行的 IP 也属于"未查询"
 				}
 				if !inSet && lq != "" && strings.Contains(strings.ToLower(rec.IP), lq) {
@@ -1025,6 +1051,19 @@ func (a *Agg) serviceOptions() []NameCount {
 		}
 		return list[i].Name < list[j].Name
 	})
+	if len(list) > 60 {
+		list = list[:60]
+	}
+	top := 1
+	for _, x := range list {
+		if x.Count > top {
+			top = x.Count
+		}
+	}
+	for i := range list {
+		list[i].Pct = list[i].Count * 100 / top
+		list[i].Href = "/?" + a.qWith("service", list[i].Name, "page", "1").Encode()
+	}
 	return list
 }
 
@@ -1636,20 +1675,18 @@ func fetchLocationWithSource(ip string) (location, apiName string) {
 	ch := make(chan apiResult, len(apis))
 	for _, a := range apis {
 		go func(a apiDef) {
-			if loc := a.fn(ip); loc != "" {
-				ch <- apiResult{loc, a.name, a.pref}
-			}
+			ch <- apiResult{a.fn(ip), a.name, a.pref}
 		}(a)
 	}
 	var best apiResult
-	done := 0
-	for r := range ch {
-		done++
+	// 每个协程必定上报一次（失败也上报），否则来源不全时这里永远收不齐、worker 泄漏。
+	for i := 0; i < len(apis); i++ {
+		r := <-ch
+		if r.loc == "" {
+			continue
+		}
 		if best.loc == "" || r.pref < best.pref {
 			best = r
-		}
-		if done == len(apis) {
-			break
 		}
 	}
 	return best.loc, best.name

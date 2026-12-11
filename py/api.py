@@ -2,6 +2,7 @@ import json
 import re
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 COUNTRY_MAP = {
     "China": "中国", "United States": "美国", "United Kingdom": "英国",
@@ -13,7 +14,11 @@ COUNTRY_MAP = {
     "South Africa": "南非",
 }
 
-ISP_KEYWORDS = ["电信", "联通", "移动", "铁通", "教育网", "科技网"]
+# 与 Go 实现的 ispKeywords 保持一致，保证落盘的属地文本逐字相同。
+ISP_KEYWORDS = [
+    "电信", "联通", "移动", "铁通", "教育网", "科技网", "广电", "鹏博士", "长城宽带",
+    "阿里", "腾讯", "华为", "亚马逊", "谷歌", "微软", "Cloudflare", "Akamai",
+]
 
 def _isp(s):
     if not s:
@@ -21,7 +26,7 @@ def _isp(s):
     for k in ISP_KEYWORDS:
         if k in s:
             return k
-    return s.strip()[:15]
+    return s[:15] if len(s) > 15 else s
 
 def _loc(country, region, city, isp=""):
     parts = []
@@ -31,8 +36,8 @@ def _loc(country, region, city, isp=""):
             parts.append(region)
     elif cn:
         parts.append(cn)
-    if region and region != country and cn != "中国":
-        parts.append(region)
+        if region and region != country:
+            parts.append(region)
     if city:
         parts.append(city)
     result = " ".join(parts)
@@ -44,7 +49,12 @@ def _loc(country, region, city, isp=""):
 def _get(url, encoding="utf-8", timeout=8):
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read().decode(encoding)
+        return r.read(1 << 20).decode(encoding, "ignore")
+
+def _str(data, key):
+    """🔍 只接受字符串字段，非字符串按空串处理，与 Go 的 jsonStr 一致。"""
+    v = data.get(key)
+    return v if isinstance(v, str) else ""
 
 def fetch_cip(ip):
     try:
@@ -64,8 +74,9 @@ def fetch_cip(ip):
 def fetch_baidu(ip):
     try:
         data = json.loads(_get(f"https://opendata.baidu.com/api.php?co=&resource_id=6006&oe=utf8&query={ip}"))
-        if data.get("status") == "0" and data.get("data"):
-            loc = data["data"][0].get("location", "")
+        rows = data.get("data")
+        if data.get("status") == "0" and isinstance(rows, list) and rows:
+            loc = _str(rows[0], "location") if isinstance(rows[0], dict) else ""
             parts = loc.split()
             if parts:
                 result = parts[0]
@@ -81,8 +92,7 @@ def fetch_baidu(ip):
 def fetch_ipsb(ip):
     try:
         data = json.loads(_get(f"https://api.ip.sb/geoip/{ip}"))
-        if data.get("country"):
-            return _loc(data.get("country",""), data.get("region",""), data.get("city",""), data.get("isp",""))
+        return _loc(_str(data, "country"), _str(data, "region"), _str(data, "city"), _str(data, "isp"))
     except Exception as e:
         print(f"[ip.sb] {e}")
     return None
@@ -90,8 +100,9 @@ def fetch_ipsb(ip):
 def fetch_pconline(ip):
     try:
         data = json.loads(_get(f"https://whois.pconline.com.cn/ipJson.jsp?ip={ip}&json=true", encoding="gbk"))
-        if data.get("pro"):
-            return f"{data.get('pro','')} {data.get('city','')}".strip()
+        pro = _str(data, "pro")
+        if pro:
+            return f"{pro} {_str(data, 'city')}".strip()
     except Exception as e:
         print(f"[pconline] {e}")
     return None
@@ -99,8 +110,7 @@ def fetch_pconline(ip):
 def fetch_ipwhois(ip):
     try:
         data = json.loads(_get(f"https://ipwhois.app/json/{ip}"))
-        if data.get("country"):
-            return _loc(data.get("country",""), data.get("region",""), data.get("city",""), data.get("isp",""))
+        return _loc(_str(data, "country"), _str(data, "region"), _str(data, "city"), _str(data, "isp"))
     except Exception as e:
         print(f"[ipwhois] {e}")
     return None
@@ -108,37 +118,38 @@ def fetch_ipwhois(ip):
 def fetch_ipapi(ip):
     try:
         data = json.loads(_get(f"http://demo.ip-api.com/json/{ip}?fields=66842623&lang=zh-CN"))
-        if data.get("status") == "success":
-            return _loc(data.get("country",""), data.get("regionName",""), data.get("city",""), data.get("isp",""))
+        if data.get("status") != "success":
+            return None
+        return _loc(_str(data, "country"), _str(data, "regionName"), _str(data, "city"), _str(data, "isp"))
     except Exception as e:
         print(f"[ip-api] {e}")
     return None
 
-# (name, func, rate_limited)
+# (name, func, pref)：数字小者优先，避免属地文本格式随竞态结果漂移。
 APIS = [
-    ("cip",     fetch_cip,     False),
-    ("baidu",   fetch_baidu,   False),
-    ("ip.sb",   fetch_ipsb,    False),
-    ("pconline",fetch_pconline,False),
-    ("ipwhois", fetch_ipwhois, False),
-    ("ip-api",  fetch_ipapi,   True),
+    ("cip",      fetch_cip,      0),
+    ("ip.sb",    fetch_ipsb,     1),
+    ("ipwhois",  fetch_ipwhois,  1),
+    ("ip-api",   fetch_ipapi,    1),
+    ("pconline", fetch_pconline, 2),
+    ("baidu",    fetch_baidu,    3),
 ]
 
-_api_index = 0
+def _try_api(name, func, pref, ip):
+    try:
+        return name, pref, func(ip) or ""
+    except Exception:
+        return name, pref, ""
 
 def fetch_location_with_source(ip: str):
-    """依次尝试所有API，返回 (location, api_name)，全部失败返回 (None, "")"""
-    global _api_index
-    for i in range(len(APIS)):
-        idx = (_api_index + i) % len(APIS)
-        name, func, rate_limited = APIS[idx]
-        location = func(ip)
-        if location:
-            _api_index = idx
-            if rate_limited:
-                time.sleep(1.5)
-            return (location, name)
-    return (None, "")
-
-def get_current_api():
-    return APIS[_api_index][0]
+    """🌐 并发查询全部来源，按来源优先级择优；同一批 IP 的文本格式因此保持稳定。"""
+    best = ("", "", 0)  # location, api_name, pref
+    with ThreadPoolExecutor(max_workers=len(APIS)) as executor:
+        futures = [executor.submit(_try_api, name, func, pref, ip) for name, func, pref in APIS]
+        for future in as_completed(futures):
+            name, pref, location = future.result()
+            if not location:
+                continue
+            if not best[0] or pref < best[2]:
+                best = (location, name, pref)
+    return best[0], best[1]

@@ -1,6 +1,6 @@
 [project]
 name = "nginx-report-python"
-version = "0.2.0"
+version = "0.3.0"
 description = "Nginx access log statistics web application"
 requires-python = ">=3.11"
 dependencies = [

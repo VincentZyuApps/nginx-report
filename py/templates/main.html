@@ -1,0 +1,198 @@
+
+<div class="card" data-title="Nginx IP 访问统计">
+
+  <div class="toolbar">
+    <div class="tb-left">
+      <span class="tag"><svg class="ico"><use href="#i-clock"></use></svg>{{ range_label|go }}</span>
+      <span class="tag dim">{{ tz_label }}</span>
+      {% if agg.files %}<span class="tag dim"><svg class="ico"><use href="#i-server"></use></svg>{{ agg.files|go }} 个日志文件</span>{% endif %}
+      {% if agg.bad %}<span class="tag warn" title="无法按访问日志格式解析的行"><svg class="ico"><use href="#i-alert"></use></svg>忽略 {{ agg.bad|go }} 行</span>{% endif %}
+    </div>
+    <div class="tb-right">
+      <span class="tag ghost">{{ nfmt(agg.scanned) }} 行 / {{ agg.spend_ms|go }}ms</span>
+      <a class="icon-btn" href="{{ q_href }}" title="重新解析并刷新" rel="nofollow"><svg class="ico"><use href="#i-refresh"></use></svg></a>
+    </div>
+  </div>
+
+  <div class="filters" id="filters-wrap">
+    <form class="filters-form" id="filters" method="get" action="/">
+      <div class="frow">
+        <span class="flabel"><svg class="ico"><use href="#i-calendar"></use></svg>时间</span>
+        <div class="chips">
+          <a class="chip{% if f.range == 'today' %} on{% endif %}" href="{{ url('range','today','from','','to','','page','') }}">今天</a>
+          <a class="chip{% if f.range == 'yesterday' %} on{% endif %}" href="{{ url('range','yesterday','from','','to','','page','') }}">昨天</a>
+          <a class="chip{% if f.range == '3d' %} on{% endif %}" href="{{ url('range','3d','from','','to','','page','') }}">近 3 天</a>
+          <a class="chip{% if f.range == '7d' %} on{% endif %}" href="{{ url('range','7d','from','','to','','page','') }}">近 7 天</a>
+          <a class="chip{% if f.range == '14d' %} on{% endif %}" href="{{ url('range','14d','from','','to','','page','') }}">近 14 天</a>
+          <a class="chip{% if f.range == '30d' %} on{% endif %}" href="{{ url('range','30d','from','','to','','page','') }}">近 30 天</a>
+          <a class="chip{% if f.range == 'all' %} on{% endif %}" href="{{ url('range','all','from','','to','','page','') }}">全部</a>
+        </div>
+        <div class="dates">
+          <input type="date" name="from" value="{{ f.from|go }}" aria-label="起始日期" data-tag="自定义">
+          <span class="arrow">→</span>
+          <input type="date" name="to" value="{{ f.to|go }}" aria-label="结束日期">
+          <span class="chip{% if f.range == 'custom' %} on{% endif %}">自定义</span>
+        </div>
+      </div>
+
+      <div class="frow">
+        <span class="flabel"><svg class="ico"><use href="#i-filter"></use></svg>条件</span>
+        <label class="sel">
+          <span>服务</span>
+          <select name="service">
+            <option value="">全部服务</option>
+            {% for o in service_ops %}<option value="{{ o.name|go }}"{% if f.service == o.name %} selected{% endif %}>{{ o.name|go }}（{{ num(o.count) }}）</option>{% endfor %}
+          </select>
+        </label>
+        <label class="sel">
+          <span>地区</span>
+          <select name="region">
+            <option value="">全部地区</option>
+            {% for o in region_ops %}<option value="{{ o.name|go }}"{% if f.region == o.name %} selected{% endif %}>{{ o.name|go }}（{{ num(o.count) }}）</option>{% endfor %}
+          </select>
+        </label>
+        <label class="search">
+          <svg class="ico"><use href="#i-search"></use></svg>
+          <input type="search" name="q" value="{{ f.q|go }}" placeholder="搜索 IP / 属地 / 服务，按 / 聚焦" autocomplete="off" spellcheck="false">
+          {% if f.q %}<a class="clear" href="{{ url('q','','page','') }}" title="清空搜索"><svg class="ico"><use href="#i-x"></use></svg></a>{% endif %}
+        </label>
+        <label class="sel">
+          <span>每页</span>
+          <select name="page_size">
+            <option value="25"{% if f.size == 25 %} selected{% endif %}>25</option>
+            <option value="50"{% if f.size == 50 %} selected{% endif %}>50</option>
+            <option value="100"{% if f.size == 100 %} selected{% endif %}>100</option>
+            <option value="200"{% if f.size == 200 %} selected{% endif %}>200</option>
+            <option value="500"{% if f.size == 500 %} selected{% endif %}>500</option>
+            <option value="1000"{% if f.size == 1000 %} selected{% endif %}>1000</option>
+          </select>
+        </label>
+        <button class="btn" type="submit">应用</button>
+        <a class="btn ghost" href="{{ url('range','','from','','to','','service','','region','','q','','page','') }}">
+          <svg class="ico"><use href="#i-x"></use></svg>重置
+        </a>
+      </div>
+      <input type="hidden" name="sort" value="{{ f.sort|go }}">
+      <input type="hidden" name="order" value="{{ f.order|go }}">
+      <input type="hidden" name="font" value="{{ f.font|go }}">
+      <input type="hidden" name="theme" value="{{ f.theme|go }}">
+    </form>
+  </div>
+
+  {% if agg.total %}
+  <div class="stats">
+    <div class="stat">
+      <svg class="ico s-ico"><use href="#i-activity"></use></svg>
+      <div><b>{{ nfmt(agg.total) }}</b><span>请求总数</span></div>
+    </div>
+    <div class="stat">
+      <svg class="ico s-ico"><use href="#i-users"></use></svg>
+      <div><b>{{ nfmt(total_rows) }}</b><span>独立访客 IP</span></div>
+    </div>
+    <div class="stat">
+      <svg class="ico s-ico ok"><use href="#i-check"></use></svg>
+      <div><b>{{ nfmt(agg.status[2]) }}<i>/{{ nfmt(agg.status[3]) }}</i></b><span>2xx / 3xx</span></div>
+    </div>
+    <div class="stat{% if agg.status[4] > 0 %} note{% endif %}">
+      <svg class="ico s-ico warn"><use href="#i-alert"></use></svg>
+      <div><b>{{ nfmt(agg.status[4]) }}<i>/{{ nfmt(agg.status[5]) }}</i></b><span>4xx / 5xx</span></div>
+    </div>
+  </div>
+
+  {% if buckets %}
+  <section class="panel">
+    <h2><svg class="ico"><use href="#i-activity"></use></svg>流量趋势<span class="hint">点击柱体只看该时段</span></h2>
+    <div class="trend">
+      {% for b in buckets %}
+      <a class="tbar" href="{{ b.href }}" title="{{ b.sub|go }}：{{ num(b.total) }} 次{% if b.err %}，{{ num(b.err) }} 次 4xx/5xx{% endif %}">
+        <span class="bar" style="height:{{ b.h }}%"><span class="seg" style="height:{{ b.eh }}%"></span></span>
+        <span class="tick">{{ b.label|go }}</span>
+      </a>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+
+  {% if region_top %}
+  <section class="panel">
+    <h2><svg class="ico"><use href="#i-globe"></use></svg>属地分布<span class="hint">按 IP 计次，基于 {{ nfmt(total_rows) }} 个已命中 IP 的缓存属地</span></h2>
+    <div class="regions">
+      {% for x in region_top %}
+      <a class="rbar{% if f.region == x.name %} on{% endif %}" href="{{ x.href }}" title="{{ x.name|go }}：{{ num(x.count) }} 次">
+        <span class="rname">{{ x.name|go }}</span>
+        <span class="rtrack"><span class="rfill" style="width:{{ x.pct }}%"></span></span>
+        <span class="rnum">{{ num(x.count) }}</span>
+      </a>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+
+  {% if service_ops|length > 1 %}
+  <section class="panel">
+    <h2><svg class="ico"><use href="#i-server"></use></svg>服务分布<span class="hint">按日志行 host= 标注归类</span></h2>
+    <div class="regions">
+      {% for x in service_ops %}
+      <a class="rbar{% if f.service == x.name %} on{% endif %}" href="{{ x.href }}" title="{{ x.name|go }}：{{ num(x.count) }} 次">
+        <span class="rname">{{ x.name|go }}</span>
+        <span class="rtrack"><span class="rfill" style="width:{{ x.pct }}%"></span></span>
+        <span class="rnum">{{ num(x.count) }}</span>
+      </a>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th class="col-rank">#</th>
+          <th width="150"><a class="th{% if f.sort == 'ip' %} on{% endif %}" href="{{ sort_url('ip') }}">访客 IP<svg class="ico"><use href="#i-sort"></use></svg><em>{{ arrow('ip') }}</em></a></th>
+          <th width="90"><a class="th{% if f.sort == 'count' %} on{% endif %}" href="{{ sort_url('count') }}">次数<svg class="ico"><use href="#i-sort"></use></svg><em>{{ arrow('count') }}</em></a></th>
+          <th><a class="th{% if f.sort == 'location' %} on{% endif %}" href="{{ sort_url('location') }}">属地<svg class="ico"><use href="#i-sort"></use></svg><em>{{ arrow('location') }}</em></a></th>
+          <th width="140"><a class="th{% if f.sort == 'service' %} on{% endif %}" href="{{ sort_url('service') }}">服务<svg class="ico"><use href="#i-sort"></use></svg><em>{{ arrow('service') }}</em></a></th>
+          <th width="76">API</th>
+        </tr>
+      </thead>
+      <tbody id="total-row" data-total="{{ qs.total|go }}">
+        {% set off = f.page * f.size - f.size %}
+        {% for r in rows %}
+        <tr data-ip="{{ r.ip|go }}">
+          <td class="col-rank">{{ off + loop.index }}</td>
+          <td class="ip-cell" title="点击复制">{{ r.ip|go }}</td>
+          <td class="count-cell" title="{{ num(r.count) }} 次"><span class="minibar"><span style="width:{{ r.bar_pct }}%"></span></span>{{ num(r.count) }}</td>
+          <td class="loc-cell{% if r.status == 'pending' %} is-pending{% endif %}{% if r.status == 'failed' %} is-failed{% endif %}">
+            {% if r.status == 'pending' %}<span class="spinner"></span>查询中…{% else %}{{ r.location|go }}{% endif %}
+          </td>
+          <td class="svc-cell">{{ r.service|go }}</td>
+          <td>{% if r.api_src %}<a class="api-badge" href="https://github.com/VincentZyuApps/ip-info-api" target="_blank" rel="noopener noreferrer" title="IP 属地查询服务">{{ r.api_src|go }}</a>{% else %}<span class="api-badge none">-</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <div class="pager">
+    <a class="pg{% if not has_prev %} off{% endif %}" href="{{ url('page', prev_page) }}">上一页</a>
+    {% for p in page_window %}<a class="pg{% if p == f.page %} on{% endif %}" href="{{ url('page', p) }}">{{ p }}</a>{% endfor %}
+    <a class="pg{% if not has_next %} off{% endif %}" href="{{ url('page', next_page) }}">下一页</a>
+    <span class="pg-info">共 {{ nfmt(total_rows) }} 个 IP · 第 {{ f.page }} / {{ pages }} 页</span>
+    {% if show_jump %}<label class="pg-jump">跳至 <input id="jump" type="number" min="1" max="{{ pages }}" value="{{ f.page }}"> 页</label>{% endif %}
+  </div>
+  {% else %}
+  <div class="empty">
+    <svg class="ico big"><use href="#i-search"></use></svg>
+    <p>当前条件下没有访问记录</p>
+    <a class="btn" href="{{ url('range','all','from','','to','','service','','region','','q','','page','') }}">放宽筛选条件</a>
+  </div>
+  {% endif %}
+
+  <div class="status-bar">
+    <div class="status-badge">
+      <span class="dot{% if running %} pulsing{% endif %}" id="dot"></span>
+      <span id="status-txt">{% if running %}查询中 {{ qs.done|go }} / {{ qs.total|go }}{% else %}已加载完成{% endif %}</span>
+    </div>
+    <div class="status-note">{{ coverage|go }}</div>
+  </div>
+</div>
