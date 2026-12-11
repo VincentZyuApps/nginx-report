@@ -2,9 +2,11 @@
 
 [English](./readme.md) | [中文](./readme.zh-cn.md)
 
-# Nginx Access Statistics
+# 📊 Nginx Access Statistics
 
 Nginx access log statistics tool that queries visitor IP locations and displays a leaderboard.
+
+HTTPS reverse proxy setup: [Nginx and Cloudflare guide](doc/https-reverse-proxy.zh-cn.md) (Chinese).
 
 [![GitHub](https://img.shields.io/badge/GitHub-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/VincentZyuApps/nginx-report)
 [![Gitee](https://img.shields.io/badge/Gitee-C71D23?style=for-the-badge&logo=gitee&logoColor=white)](https://gitee.com/vincent-zyu/nginx-report)
@@ -15,16 +17,16 @@ Nginx access log statistics tool that queries visitor IP locations and displays 
 
 --- 
 
-## Preview
+## 👀 Preview
 
-## WebUI Preview
+## 🖥️ WebUI Preview
 ![doc/preview-images/nginx-report-py-version-preview.png](doc/preview-images/nginx-report-py-version-preview.png)
 
 ---
 
-## Python Version
+## 🐍 Python Version
 
-### Quick Start
+### 🚀 Quick Start
 
 ```bash
 # clone repo
@@ -33,19 +35,15 @@ git clone https://github.com/VincentZyuApps/nginx-report
 git clone https://gitee.com/vincent-zyu/nginx-report.git
 cd py
 
-# create virtual environment using uv (recommended)
-# https://docs.astral.sh/uv/getting-started/installation/
-# https://gitee.com/wangnov/uv-custom/releases
-uv venv --python 3.13
-# install dependencies
-uv pip install -r requirements.txt
+# install dependencies with uv
+uv sync
 # run
-uv run python main.py
+uv run --locked python main.py
 ```
 
 Access the service at `http://{your_ip}:60418`
 
-### Configuration
+### ⚙️ Configuration
 
 Edit paths in `main.py`:
 
@@ -56,9 +54,9 @@ DB_FILE = "data/data.db"    # SQLite database path
 
 ---
 
-## Go Version
+## 🐹 Go Version
 
-### Docker
+### 🐳 Docker
 
 ```bash
 # basic run (data will be lost when container is removed)
@@ -92,7 +90,7 @@ then open `http://{your_ip}:60419` to access webui~
 > systemctl restart docker
 > ```
 
-### Environment Variables
+### 🔧 Environment Variables
 
 > For Docker, use `-v` to persist data instead of environment variables.
 
@@ -100,7 +98,7 @@ then open `http://{your_ip}:60419` to access webui~
 |----------|---------|-------------|
 | `DB_PATH` | `data/data.db` | SQLite database path (container internal path) |
 
-### Build from Source
+### 🛠️ Build from Source
 
 ```bash
 cd go
@@ -117,7 +115,7 @@ CGO_ENABLED=1 go build -o server .
 DB_PATH=/custom/path/data.db ./server
 ```
 
-### Docker Compose
+### 📦 Docker Compose
 
 ```bash
 nano ./docker-compose.yml

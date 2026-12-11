@@ -2,7 +2,9 @@
 
 [English](./readme.md) | [中文](./readme.zh-cn.md)
 
-# Nginx 访问统计
+# 📊 Nginx 访问统计
+
+HTTPS 反代配置请参考 [Nginx 与 Cloudflare 指南](doc/https-reverse-proxy.zh-cn.md)。
 
 Nginx access log 统计工具，查询访客 IP 属地并展示排行榜。
 
@@ -15,16 +17,16 @@ Nginx access log 统计工具，查询访客 IP 属地并展示排行榜。
 
 ---
 
-## 效果预览
+## 👀 效果预览
 
-## WebUI 预览
+## 🖥️ WebUI 预览
 ![doc/preview-images/nginx-report-py-version-preview.png](doc/preview-images/nginx-report-py-version-preview.png)
 
 ---
 
-## Python 版本
+## 🐍 Python 版本
 
-### 快速开始
+### 🚀 快速开始
 
 ```bash
 # clone repo
@@ -33,19 +35,15 @@ git clone https://github.com/VincentZyuApps/nginx-report
 git clone https://gitee.com/vincent-zyu/nginx-report.git
 cd py
 
-# 使用uv创建虚拟环境(推荐)
-# https://docs.astral.sh/uv/getting-started/installation/
-# https://gitee.com/wangnov/uv-custom/releases
-uv venv --python 3.13
-# 安装依赖
-uv pip install -r requirements.txt
+# 使用 uv 安装依赖
+uv sync
 # 运行
-uv run python main.py
+uv run --locked python main.py
 ```
 
 服务启动后访问 `http://{你的ip}:60418`
 
-### 配置
+### ⚙️ 配置
 
 修改 `main.py` 中的路径：
 
@@ -56,9 +54,9 @@ DB_FILE = "data/data.db"    # SQLite 数据库路径
 
 ---
 
-## Go 版本
+## 🐹 Go 版本
 
-### Docker 运行
+### 🐳 Docker 运行
 
 ```bash
 # 基础运行（容器删除后数据丢失）
@@ -92,7 +90,7 @@ docker run -d --name nginx-report -p 60419:60419 -v /var/log/nginx:/var/log/ngin
 > systemctl restart docker
 > ```
 
-### 环境变量
+### 🔧 环境变量
 
 > Docker 建议使用 `-v` 持久化数据，而非环境变量。
 
@@ -100,7 +98,7 @@ docker run -d --name nginx-report -p 60419:60419 -v /var/log/nginx:/var/log/ngin
 |------|--------|------|
 | `DB_PATH` | `data/data.db` | SQLite 数据库路径（容器内路径） |
 
-### 本地编译
+### 🛠️ 本地编译
 
 ```bash
 cd go
@@ -117,7 +115,7 @@ CGO_ENABLED=1 go build -o server .
 DB_PATH=/custom/path/data.db ./server
 ```
 
-### Docker Compose
+### 📦 Docker Compose
 
 ```bash
 nano ./docker-compose.yml

@@ -576,6 +576,6 @@ func main() {
 	r.GET("/", indexHandler)
 	r.GET("/status", statusHandler)
 	r.GET("/locations", locationsHandler)
-	log.Printf("Starting on :%s", port)
+	log.Printf("nginx-report %s starting on :%s", Version, port)
 	r.Run(":" + port)
 }

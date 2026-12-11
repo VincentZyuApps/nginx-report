@@ -1,5 +1,6 @@
 import asyncio
 import gzip
+import importlib.metadata
 import os
 import sqlite3
 import threading
@@ -14,7 +15,15 @@ from fastapi.templating import Jinja2Templates
 
 from api import fetch_location_with_source, get_current_api
 
-app = FastAPI()
+# 📦 优先从 uv 项目元数据读取版本，源码直接运行时回退到 pyproject.toml。
+try:
+    VERSION = importlib.metadata.version("nginx-report-python")
+except importlib.metadata.PackageNotFoundError:
+    import pathlib
+    import tomllib
+    VERSION = tomllib.loads(pathlib.Path(__file__).with_name("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+
+app = FastAPI(version=VERSION)
 templates = Jinja2Templates(directory="templates")
 app.mount("/static", StaticFiles(directory="static"), "static")
 
@@ -40,7 +49,7 @@ def init_db():
 
 
 def get_all_log_files():
-    """返回 (key, label, filename, date) 列表"""
+    """📂 枚举当前访问日志和常见轮转文件，返回标签与日期。"""
     files = []
     p = f"{LOG_DIR}/access.log"
     if os.path.exists(p):
@@ -61,6 +70,7 @@ def get_all_log_files():
 
 
 def get_log_data(log_path):
+    """📊 按日志行首字段统计；其含义由 Nginx 日志格式决定。"""
     if not os.path.exists(log_path):
         return []
     try:
@@ -137,6 +147,7 @@ async def index(request: Request, sort: str = None, order: str = None, font: str
         else:
             item["location"], item["api_source"], item["status"] = "待查询", "", "pending"
 
+    # 🌐 缓存未命中时交给后台线程，避免页面等待 IP 查询完成。
     pending = [item["ip"] for item in data if item["status"] == "pending"]
     if pending and not query_status["running"]:
         threading.Thread(target=query_ips_background, args=(pending,), daemon=True).start()
