@@ -17,6 +17,7 @@ from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from api import fetch_location_with_source
 
@@ -1144,6 +1145,21 @@ async def static_cache_headers(request, call_next):
     if request.url.path.startswith("/static/"):
         response.headers["Cache-Control"] = "public, max-age=86400"
     return response
+
+
+@app.exception_handler(StarletteHTTPException)
+async def go_style_http_error(request: Request, exc: StarletteHTTPException):
+    """🚫 对齐 gin 的错误响应，免得 404 页面两边结构不同。
+
+    * 未注册路径：gin 的 NoRoute 给 `text/plain` + "404 page not found"（无 charset）。
+    * /static/ 找不到文件：gin 走 http.FileServer，空 body、不下发 Content-Type。
+    * 方法不匹配：gin 一律 404，FastAPI 给 405，这里保留 405 语义但统一响应体格式。
+    """
+    if exc.status_code == 404 and request.url.path.startswith("/static/"):
+        return Response(status_code=404, headers={"content-length": "0"})
+    body = "404 page not found" if exc.status_code == 404 else f"{exc.status_code} {exc.detail}"
+    return Response(content=body, status_code=exc.status_code,
+                    headers={"content-type": "text/plain"})
 
 
 # ==================== main ====================
