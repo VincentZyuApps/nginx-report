@@ -67,7 +67,7 @@ access_log /var/log/nginx/access.log report;
 git clone https://github.com/VincentZyuApps/nginx-report
 # 或者从gitee
 git clone https://gitee.com/vincent-zyu/nginx-report.git
-cd py
+cd python
 
 # 使用 uv 安装依赖
 uv sync

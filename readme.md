@@ -6,7 +6,7 @@
 
 Nginx access log statistics tool that queries visitor IP locations and displays a leaderboard.
 
-HTTPS reverse proxy setup: [Nginx and Cloudflare guide](doc/https-reverse-proxy.zh-cn.md) (Chinese).
+HTTPS reverse proxy setup: [Nginx and Cloudflare guide](doc/https-reverse-proxy.md).
 
 [![GitHub](https://img.shields.io/badge/GitHub-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/VincentZyuApps/nginx-report)
 [![Gitee](https://img.shields.io/badge/Gitee-C71D23?style=for-the-badge&logo=gitee&logoColor=white)](https://gitee.com/vincent-zyu/nginx-report)
@@ -67,7 +67,7 @@ Without it, service labels come from dedicated access log file names (e.g. `mc_r
 git clone https://github.com/VincentZyuApps/nginx-report
 # or from Gitee mirror
 git clone https://gitee.com/vincent-zyu/nginx-report.git
-cd py
+cd python
 
 # install dependencies with uv
 uv sync

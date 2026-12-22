@@ -1,5 +1,7 @@
 # 🔒 Nginx 与 Cloudflare HTTPS 入口示例
 
+[English](./https-reverse-proxy.md) | [中文](./https-reverse-proxy.zh-cn.md)
+
 本指南使用占位域名 `report.example.com`、公网 IP `203.0.113.10` 和本机端口 `60419`，请替换为自己的值。统计页面可能展示访客 IP，请按需配置访问控制。
 
 ## 🐳 启动服务

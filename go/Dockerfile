@@ -8,8 +8,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 
 COPY server /app/server
-COPY index.html /app/index.html
-COPY main.html /app/main.html
+COPY templates /app/templates
 COPY static /app/static
 
 EXPOSE 60419

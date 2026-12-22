@@ -1,0 +1,17 @@
+# 开发文档与技术报告不计入 GitHub 语言统计
+doc/** linguist-documentation=true
+doc/** linguist-detectable=false
+
+# 合成测试数据与基准脚本
+tests/** linguist-generated=true
+
+# 换行符规范
+* text=auto
+*.go text eol=lf
+*.py text eol=lf
+*.md text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.js text eol=lf
+*.ttf binary
+*.png binary

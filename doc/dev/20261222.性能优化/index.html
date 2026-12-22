@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>nginx-report 0.4.0 性能优化技术报告</title>
+<style>
+:root{--bg:#0f1115;--card:#171a21;--tx:#d7dce4;--dim:#8b93a1;--acc:#5eb0ff;--ok:#4fc47f;--warn:#e8b34b;--bad:#ef6b6b;--line:#262b36}
+[data-theme=light]{--bg:#f6f7fa;--card:#fff;--tx:#1c2230;--dim:#5c6575;--line:#e3e7ee}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.75 "Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+.wrap{max-width:1080px;margin:0 auto;padding:32px 20px 80px}
+header h1{font-size:26px;margin:.2em 0}
+header .meta{color:var(--dim);font-size:13px}
+.toc{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 22px;margin:22px 0;font-size:14px}
+.toc a{color:var(--acc);text-decoration:none;margin-right:14px;white-space:nowrap}
+h2{font-size:20px;border-bottom:1px solid var(--line);padding-bottom:8px;margin-top:44px}
+h3{font-size:16px;margin-top:26px}
+table{border-collapse:collapse;width:100%;margin:14px 0;font-size:14px}
+th,td{border:1px solid var(--line);padding:7px 11px;text-align:left}
+th{background:var(--card)}
+code,pre{font-family:Consolas,"JetBrains Mono",monospace;font-size:13px}
+pre{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px 16px;overflow:auto}
+code{background:var(--card);padding:1px 6px;border-radius:4px}
+.ok{color:var(--ok);font-weight:600}.warn{color:var(--warn);font-weight:600}.bad{color:var(--bad);font-weight:600}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media(max-width:800px){.grid{grid-template-columns:1fr}}
+.note{background:var(--card);border-left:3px solid var(--acc);padding:10px 16px;border-radius:0 8px 8px 0;margin:14px 0;font-size:14px}
+.theme-btn{position:fixed;top:14px;right:16px;background:var(--card);color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer;font-size:13px}
+</style>
+</head>
+<body data-theme="dark">
+<button class="theme-btn" onclick="var r=document.body;r.dataset.theme=r.dataset.theme==='dark'?'light':'dark'">🌙 / ☀️</button>
+<div class="wrap">
+<header>
+  <h1>nginx-report 0.4.0 · 性能优化与架构重构技术报告</h1>
+  <div class="meta">2026-12-23 · 实现与报告：opencode（GLM）· 协作：Codex · 简版见 <a href="README.md" style="color:var(--acc)">README.md</a></div>
+</header>
+
+<nav class="toc">
+  <a href="#bg">1 背景</a><a href="#root">2 故障链路</a><a href="#ten">3 十项优化</a>
+  <a href="#arch">4 架构</a><a href="#bench">5 基准数据</a><a href="#parity">6 双端一致性</a>
+  <a href="#ops">7 部署建议</a><a href="#todo">8 后续</a>
+</nav>
+
+<h2 id="bg">1. 背景</h2>
+<p>2026-12-22，部署 nginx-report 的阿里云 ECS（2 vCPU / 1.64 GiB RAM）在一天内发生两次整机卡死：
+两次均以强制重启恢复。第二次卡死留下了完整的 <code>sar</code> 历史：</p>
+<table>
+<tr><th>时间</th><th>可用内存</th><th>Swap 使用</th><th>iowait</th><th>load1</th><th>阻塞任务</th></tr>
+<tr><td>20:40</td><td>545 MiB</td><td>92 MiB</td><td>0.01%</td><td>0.23</td><td>0</td></tr>
+<tr><td>20:50</td><td class="bad">84 MiB</td><td class="bad">6.32 GiB</td><td class="warn">28.7%</td><td>3.52</td><td>7</td></tr>
+<tr><td>21:18</td><td class="bad">29 MiB</td><td class="bad">7.00 GiB（100%）</td><td class="bad">79.6%</td><td class="bad">70.5</td><td class="bad">53</td></tr>
+</table>
+<p>同期 Nginx 日志出现 702 条 499（98% 来自同一来源），报表后端日志出现估算并发 71、
+最长单请求 381 秒、114 次 broken pipe。Beszel 记录到报表容器 10 分钟粒度内存 271→516 MiB。
+停止容器后立即释放约 276 MiB，与容器口径吻合。</p>
+
+<h2 id="root">2. 故障链路（推断）</h2>
+<pre>大量报表请求重叠（含快速翻页/筛选切换）
+   ↓ 同一日志文件被并发全量重复解析（无 singleflight）
+   ↓ 每份解析持有全部 Rec（IP 切片引用整行日志 → 内存滞留）
+   ↓ 每请求重新聚合 + 全量排序（无缓存、无并发上限、不响应取消）
+   ↓ 分配暴涨 → 1.64 GiB 物理内存耗尽 → ZRAM/Swap 写入风暴
+   ↓ 云盘 I/O 饱和（util 87%，queue 105）→ sshd/frps/nginx 全部失联
+   → 整机失去响应（内核协议栈仍应答 ICMP/TCP，故 ping 通但无法登录）</pre>
+<div class="note">代码缺陷与故障时间线高度吻合，但故障期间缺少进程级内存采样，
+无法在法律意义上"实锤"唯一根因。0.4.0 的目标是：<b>即使再出现同类请求模式，
+也不允许拖垮整机。</b></div>
+
+<h2 id="ten">3. 十项优化详解</h2>
+
+<h3>01 · 并发解析合并（singleflight）</h3>
+<p>0.3.0 的互斥锁只保护 map 读写，缓存失效后 N 个并发请求各自走「打开→全量解析→回填」。
+0.4.0 引入 flight 组：同 key 的第一个请求成为 owner，其余等待共享结果；
+owner 完成前缓存再次变化，由 owner 重新检查（快路径先查缓存再进组）。</p>
+<pre>// go/logs.go — 慢路径统一进 flight（增量与全量都合并）
+f, exists := fileGroup.start(lf.Key)
+if exists { &lt;-f.done; return cacheGet(lf.Key) }
+defer fileGroup.finish(lf.Key, f)</pre>
+
+<h3>02 · 日志增量读取</h3>
+<p>快照记录 <code>inode + ReadOff + tail</code>。追加时只 <code>pread</code> 新增字节，
+与旧 tail 拼接后按 <code>\n</code> 切行：完整行解析为新 chunk（旧 chunk 原样复用），
+最后一段不完整字节留作新 tail。轮转/截断/gz 退回全量路径。</p>
+<pre>FileSnap V1: [chunk A][chunk B][chunk C] tail=""
+追加 300B 后: [chunk A][chunk B][chunk C][chunk D(新)] tail="半行"</pre>
+<div class="note">不可变 chunk 意味着正在遍历旧快照的请求永远读到一致视图，
+新快照只是"旧 chunks + 新 chunk"的浅拷贝数组，复制成本 O(chunks) 而非 O(records)。</div>
+
+<h3>03 · 有界并发与过载降级</h3>
+<p>报表计算统一经过 <code>Sem(REPORT_WORKERS=2, REPORT_QUEUE_SIZE=8)</code>：
+拿不到名额且队满 → 立即返回繁忙页；排队超过 <code>QUEUE_TIMEOUT=3s</code> → 超时繁忙页。
+繁忙页保留筛选参数并提示稍后重试，绝不排队无上限。</p>
+
+<h3>04 · 内存滞留修复</h3>
+<p>Go 的 <code>line[:sp]</code> 切片与原行共享底层数组，只要 IP 字符串存活，
+整行（含 400+ 字节的 UA/Referer）都无法回收。0.4.0 的 <code>Rec</code> 只保留
+<code>{TS int64, IP string, Cls byte, Host string, Off int}</code>，且由解析期
+临时字符串按需分配，不与日志行共享存储。</p>
+
+<h3>05 · 请求取消与超时</h3>
+<p><code>WorkCtx</code> 携带超时定时器与手动取消，贯穿：排队等待 → 逐文件聚合
+（每文件边界 check）→ 排序前。取消/超时的聚合<b>不写缓存</b>，
+共享缓存中的既有结果不受单个请求取消影响。</p>
+
+<h3>06 · 报表聚合缓存</h3>
+<p>缓存键 = 区间 + range/from/to/service/region/q + <b>数据版本</b>
+（全部文件 ReadOff 之和，36 进制编码）。页码、排序、字体、主题不参与键 ——
+它们只影响展示层。TTL 默认 10s（<code>REPORT_CACHE_TTL</code>）。</p>
+
+<h3>07 · 排序索引缓存</h3>
+<p>0.3.0 直接 <code>sort.SliceStable(agg.Rows, ...)</code> —— 原地修改共享切片，
+并发下既脏数据又互相覆盖。0.4.0 排序结果写入独立索引
+（键 = 聚合缓存键 + sort + order），最多 32 份，翻页只做切片。</p>
+
+<h3>08 · 解析器优化</h3>
+<ul>
+<li>IPv4 校验：删除正则 + <code>strings.Split</code>，改为单遍扫描（前导零/段数/范围一次判定）。</li>
+<li>时间解析：<code>days-from-civil</code> 纯整数算法替代 <code>time.Date</code>；同时修复 0.3.0
+在 <code>len==25</code> 时读 <code>s[24:26]</code> 的越界隐患。</li>
+<li>状态码：定位第二个引号后取首个空白段，不再 <code>strings.Fields</code> 全切。</li>
+<li>Python 端同步以上逻辑，并以 <code>__slots__</code> 快照 + chunk 列表降低对象开销。</li>
+</ul>
+
+<h3>09 · 属地查询队列</h3>
+<p>0.3.0 把整份聚合结果（全部 IP）传给后台；0.4.0 只投递<b>当前页</b>的 pending IP，
+经去重集合 + 有界队列（<code>LOOKUP_QUEUE_SIZE=1024</code>）+ 常驻 worker 消费。
+Python 端从「每次新建线程池查单个 IP」改为常驻 worker 顺序消费队列。</p>
+
+<h3>10 · 字节预算 LRU</h3>
+<p>0.3.0 超过 96 个文件整体清空（一波集中重解析）。0.4.0 按估算字节
+（每记录 ~72B）维护 LRU，预算 <code>FILE_CACHE_MB=96</code>，
+超预算只淘汰最旧访问的文件，且至少保留最新放入者。</p>
+
+<h2 id="arch">4. 双端对称架构</h2>
+<div class="grid">
+<pre>go/
+├── main.go       路由/渲染/启动
+├── config.go     环境变量
+├── version.go    0.4.0
+├── models.go     Rec/FileSnap/Agg/Row…
+├── parser.go     单行解析
+├── logs.go       发现/增量/singleflight
+├── cache.go      字节预算 LRU
+├── work.go       Sem/WorkCtx/flight
+├── report.go     聚合/缓存/时间区间
+├── page.go       排序索引/桶/URL
+├── locations.go  SQLite/队列/归一化
+├── api.go        外部属地 API
+└── templates/ static/</pre>
+<pre>python/
+├── main.py       路由/渲染/启动
+├── config.py     环境变量
+├── version.py    读 pyproject
+├── parser.py     单行解析
+├── logs.py       发现/增量/FileSnap
+├── work.py       Sem/WorkCtx/FlightGroup
+├── report.py     聚合/时间区间
+├── reportcache.py 聚合缓存
+├── page.py       排序索引/桶/URL
+├── locations.py  SQLite/队列/归一化
+├── api.py        外部属地 API
+└── templates/ static/</pre>
+</div>
+<p>Go 按惯例把 models 并入各使用方（models.go 集中类型），Python 将聚合缓存独立为
+reportcache.py —— 职责一一对应，命名一一对应。</p>
+
+<h2 id="bench">5. 基准数据</h2>
+<p>合成负载：15 个文件、≈33.5 万行、GOMAXPROCS=2（<code>go test -run TestDec22</code>）。</p>
+<table>
+<tr><th>场景</th><th>0.3.0</th><th>0.4.0</th><th>结论</th></tr>
+<tr><td>追加 1 行 · 累计分配</td><td>16.89 MiB / 35.1ms</td><td class="ok">0.02 MiB / &lt;1ms</td><td>增量读取生效</td></tr>
+<tr><td>追加 1 行 × 8 并发</td><td class="bad">135.10 MiB / 8 份对象</td><td class="ok">0.02 MiB / 1 份</td><td>singleflight+增量生效</td></tr>
+<tr><td>追加后 7 天报表</td><td>39.1ms / 19.18 MiB</td><td class="ok">10.6ms / 2.44 MiB</td><td>聚合缓存生效</td></tr>
+<tr><td>热缓存报表</td><td>14.1ms / 2.39 MiB</td><td>11.0ms / 2.43 MiB</td><td>持平（解析占比低）</td></tr>
+<tr><td>15 文件存活堆</td><td>94.1 MiB</td><td>92.0 MiB</td><td>持平（记录数相同）</td></tr>
+</table>
+<p>Python 端同逻辑：8 并发追加 1571ms → <b>1.5ms</b>，独立快照 8 → 1。</p>
+<div class="note">"累计分配"是测试期分配总量，不等于瞬时峰值；但重复解析消除后，
+分配量与工作量成正比，是重复劳动最直接的度量。</div>
+
+<h2 id="parity">6. 双端一致性</h2>
+<p><code>scripts/parity_check.py</code>：seed=42 生成 3 文件 × 2000 行合成日志，
+两端分别以相同 <code>LOG_DIR</code> 启动，抓取 <code>/</code> 首页 HTML，
+归一化版本号/耗时/Edition 字样后<b>逐字节比较</b>。</p>
+<pre>$ python scripts/parity_check.py --compare go.html py.html
+PARITY OK: Go 与 Python 页面输出一致</pre>
+<p>覆盖面：统计卡片、时间桶、属地/服务分布、全部 href、分页窗口、表格行。
+一致性验证过程中实际抓出并修复了两处 Go 端缺陷：qRef 注入时序、qWith 共享 map 污染。</p>
+
+<h2 id="ops">7. 部署建议</h2>
+<pre>docker run -d --name nginx-report \
+  --restart unless-stopped \
+  --memory 512m --memory-swap 640m \
+  --cpus 1.0 \
+  -e GOMEMLIMIT=384MiB -e GOMAXPROCS=1 \
+  -p 127.0.0.1:60419:60419 \
+  -v /var/log/nginx:/var/log/nginx:ro \
+  -v /opt/nginx-report-data:/app/data \
+  ghcr.io/vincentzyuapps/nginx-report:0.4.0</pre>
+<div class="note">即使程序自身已有并发上限，容器级 <code>--memory</code> 仍是最后一道防线：
+进程失控时被 OOM-kill 的应只是容器，而不是整台拥有 11 个 FRP 服务、EasyTier、RustDesk 的主机。</div>
+
+<h2 id="todo">8. 遗留与后续（0.4.1+）</h2>
+<ul>
+<li>数据结构已保留秒级时间戳（<code>Rec.TS</code>）与完整状态码基础，为分钟级时间桶与状态码筛选做准备。</li>
+<li>日期时间范围选择器、快捷时间、粒度联动 —— 0.4.1。</li>
+<li>交互式图表（趋势/堆叠/下钻）—— 0.4.2（本轮不做）。</li>
+<li>自身指标面板（队列深度/缓存命中/取消计数）—— 0.4.3 候选。</li>
+</ul>
+</div>
+</body>
+</html>

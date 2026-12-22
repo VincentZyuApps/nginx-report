@@ -5,6 +5,8 @@ on:
     branches:
       - master
       - main
+    tags:
+      - 'v*'
   pull_request:
     branches:
       - master
@@ -16,59 +18,99 @@ permissions:
   packages: write
 
 jobs:
-  # Stage 1: Check commit message
-  check-commit:
+  # Stage 1: 门禁 —— Go 测试（含 race）与双端一致性准备
+  test:
     runs-on: ubuntu-latest
-    outputs:
-      should_build: ${{ steps.check.outputs.should_build }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
-      
-      - name: Check commit message
-        id: check
-        run: |
-          COMMIT_MSG="${{ github.event.head_commit.message }}"
-          if echo "$COMMIT_MSG" | grep -qiE "(build action|build publish)"; then
-            echo "should_build=true" >> $GITHUB_OUTPUT
-            echo "✓ Commit message contains build trigger"
-          else
-            echo "should_build=false" >> $GITHUB_OUTPUT
-            echo "✗ Commit message does not contain build trigger"
-            echo "   Skipping build (commit: ${GITHUB_SHA:0:7})"
-          fi
 
-  # Stage 2: Build Docker image
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.21'
+
+      - name: Install GCC
+        run: sudo apt-get update && sudo apt-get install -y gcc
+
+      - name: Download dependencies
+        working-directory: ./go
+        run: go mod download
+
+      - name: Go test (race)
+        working-directory: ./go
+        run: go test -race -run 'TestSmoke|TestDec22' -count=1 -v .
+
+      - name: Go vet
+        working-directory: ./go
+        run: go vet ./...
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Python import smoke
+        working-directory: ./python
+        run: |
+          python -m pip install --quiet jinja2 markupsafe fastapi uvicorn
+          python -c "import main; print('python import ok', main.VERSION)"
+
+  # Stage 2: 版本一致性检查
+  check-version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Check dual version sync
+        id: ver
+        run: |
+          GO_VER=$(sed -n 's/.*const Version = "\(.*\)".*/\1/p' go/version.go)
+          PY_VER=$(sed -n 's/^version = "\(.*\)"/\1/p' python/pyproject.toml)
+          echo "go=$GO_VER py=$PY_VER"
+          if [ "$GO_VER" != "$PY_VER" ]; then
+            echo "::error::version mismatch go=$GO_VER py=$PY_VER"
+            exit 1
+          fi
+          echo "version=$GO_VER" >> $GITHUB_OUTPUT
+
+  # Stage 3: 构建 Docker 镜像并发布（tag 推送、workflow_dispatch 或提交消息触发）
   build:
-    needs: check-commit
-    if: needs.check-commit.outputs.should_build == 'true'
+    needs: [test, check-version]
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && contains(github.event.head_commit.message, 'build action'))
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
-      
+
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
           go-version: '1.21'
-      
+
       - name: Install GCC
         run: sudo apt-get update && sudo apt-get install -y gcc
-      
+
       - name: Download dependencies
         working-directory: ./go
         run: go mod download
-      
+
       - name: Build
         working-directory: ./go
         run: CGO_ENABLED=1 go build -o server .
-      
+
       - name: Verify build
         working-directory: ./go
-        run: ls -la server
-      
+        run: ls -la server templates static
+
       - name: Login to Docker Hub
         uses: docker/login-action@v3
         with:
@@ -84,8 +126,10 @@ jobs:
 
       - name: Generate version tag
         id: version
+        env:
+          APP_VERSION: ${{ needs.check-version.outputs.version }}
         run: |
-          VERSION="${GITHUB_SHA:0:7}-$(date +%Y%m%d-%H%M%S)"
+          VERSION="${APP_VERSION}-${GITHUB_SHA:0:7}"
           echo "version=$VERSION" >> $GITHUB_OUTPUT
           echo "📦 Build version: $VERSION"
 
@@ -102,26 +146,4 @@ jobs:
           labels: |
             org.opencontainers.image.title=nginx-report
             org.opencontainers.image.description=Nginx access log statistics
-
-  # Stage 3: Publish to Docker Hub (update README)
-  publish:
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-      
-      - name: Update Docker Hub README
-        uses: peter-evans/dockerhub-description@v3
-        with:
-          repository: vincentzyu233/nginx-report
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-          readme-filepath: readme.md
-          short-description: Nginx access log statistics tool
-      
-      - name: Success notification
-        run: |
-          echo "✅ Build and publish completed!"
-          echo "   Version: ${{ needs.build.outputs.version }}"
-          echo "   Docker Hub: https://hub.docker.com/r/vincentzyu233/nginx-report"
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
