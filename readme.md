@@ -19,28 +19,11 @@ HTTPS reverse proxy setup: [Nginx and Cloudflare guide](doc/https-reverse-proxy.
 
 ## 👀 Preview
 
-### 🖥️ WebUI
-
 | Light | Dark |
 | --- | --- |
-| ![Light](doc/preview-images/nginx-report-0.3.0-light.png) | ![Dark](doc/preview-images/nginx-report-0.3.0-dark.png) |
+| ![WebUI in light mode](doc/preview-images/webui-light.png) | ![WebUI in dark mode](doc/preview-images/webui-dark.png) |
 
-![Table](doc/preview-images/nginx-report-0.3.0-table.png)
-
-### ✨ What 0.3.0 adds
-
-- **Time range instead of one file at a time** — today / yesterday / 3d / 7d / 14d / 30d / all, plus a custom `from`→`to` picker. Ranges are half-open `[from, to)` and computed in the timezone written in the log itself (`$time_local` offset), so a "day" means a log day, not a UTC day.
-- **Traffic trend chart** — hourly buckets when the window is ≤72 h, daily otherwise. Click a bar to drill into that hour or day.
-- **Status-code split** — 2xx/3xx and 4xx/5xx cards, plus the error segment drawn inside each bar.
-- **Service attribution** — group requests by the `host=` field appended to the log line (falls back to the log file name for dedicated per-service access logs).
-- **Region distribution + filters** — click a region bar or use the dropdown to filter; China groups by province, everything else by country.
-- **Search** — one box for IP / location / country / province / ISP / service, debounced, `/` focuses it.
-- **Sortable headers, pagination** — click any column header to toggle asc/desc, page sizes 25–1000, page window + jump box.
-- **No more blank flash** — navigation swaps only the card through `/partial` (with View Transitions where supported), so the shell, scroll position and pending lookups survive.
-- **Light / dark / system theme** — remembered in `localStorage`, carried in the URL, applied before first paint. Default is system.
-- **Font toggle in the corner** — the 24 MB LXGW WenKai webfont is now `font-display: swap` and only downloaded when enabled; the button shows which font is active.
-- **Inline SVG icon sprite** — no icon font, no CDN, still works with JavaScript disabled.
-- **GitHub link** in the corner; API badge links to [ip-info-api](https://github.com/VincentZyuApps/ip-info-api).
+[Changelog (中文)](./changelog.md)
 
 ### 🧾 Optional: per-service attribution
 
@@ -79,12 +62,19 @@ Access the service at `http://{your_ip}:60418`
 
 ### ⚙️ Configuration
 
-Edit paths in `main.py`:
+Set environment variables before startup (both editions):
 
-```python
-LOG_DIR = "/var/log/nginx"  # Nginx log directory (supports access.log and rotated logs)
-DB_FILE = "data/data.db"    # SQLite database path
+```bash
+export LOG_DIR=/var/log/nginx DB_PATH=data/data.db
 ```
+
+### 0.4.1 report resource limits
+
+`SNAPSHOT_LIMIT_MB=192` caps the estimated size of the input snapshots for one report. If exceeded, requests return 503. Reduce the log set or raise this limit if memory allows.
+
+Defaults: `REPORT_WORKERS=2`, `PARSE_WORKERS=1`, `REPORT_QUEUE_SIZE=8`, `QUEUE_TIMEOUT=3s`, `REPORT_TIMEOUT=15s`, `PARSE_TIMEOUT=120s` (also bounded by the report deadline). Overload, timeouts and log read failures return 503 with Retry-After. Plain logs commit complete lines only; the line limit is 1 MiB.
+
+`FILE_CACHE_MB=96`, `REPORT_CACHE_MB=32`, `SORT_CACHE_MB=8` and `LOCATION_CACHE_MB=16` are estimated per-process cache budgets, not hard process memory limits. Other defaults: `REPORT_CACHE_TTL=10s`, `LOOKUP_QUEUE_SIZE=1024`. On small hosts set a container memory limit and test cold starts with representative logs.
 
 ---
 

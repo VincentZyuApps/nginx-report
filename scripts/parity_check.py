@@ -11,7 +11,7 @@ import argparse
 import os
 import random
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 SERVICES = ["", "app.example.com", "api.example.com", "cdn.example.com"]
 STATUSES = [200, 204, 301, 304, 400, 403, 404, 429, 500, 502]
@@ -21,7 +21,7 @@ def gen_fixtures(directory: str, files: int = 3, lines: int = 5000, seed: int = 
     """生成确定性合成日志（同 seed 两端共享）。"""
     rng = random.Random(seed)
     os.makedirs(directory, exist_ok=True)
-    now = datetime.now().replace(minute=0, second=0, microsecond=0)
+    now = datetime(2026, 12, 22, 12, tzinfo=timezone.utc)
     for i in range(files):
         name = "access.log" if i == 0 else f"svc{i}.access.log"
         host = SERVICES[i % len(SERVICES)]
@@ -40,10 +40,8 @@ def gen_fixtures(directory: str, files: int = 3, lines: int = 5000, seed: int = 
 def normalize(html: str) -> str:
     """抹掉两端必然不同的动态片段（耗时、版本行等）再比较。"""
     import re
-    html = re.sub(r"\d+\.\d+\.\d+", "V", html)            # 版本号
-    html = re.sub(r"/\s*\d+\s*ms", "/ T ms", html)         # 耗时
-    html = re.sub(r"\d+ 行", "N 行", html)
-    html = html.replace("Go Edition", "Edition").replace("Python Edition", "Edition")
+    html = re.sub(r"行 / \d+ms</span>", "行 / T ms</span>", html)
+    html = re.sub(r"SQLite 本地存储 · (Go|Python) Edition", "SQLite 本地存储 · Edition", html)
     return html.strip()
 
 

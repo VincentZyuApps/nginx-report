@@ -17,12 +17,16 @@ var (
 	lookupOn = envOr("LOOKUP", "1") != "0"
 	tzHours  = envOr("TZ_OFFSET", "") // 留空则从日志自身的 $time_local 偏移推断
 
-	reportWorkers   = envInt("REPORT_WORKERS", 2, 1, 64)          // 同时进行的重型报表计算
-	reportQueueSize = envInt("REPORT_QUEUE_SIZE", 8, 0, 1024)     // 最大排队任务
-	queueTimeout    = envDur("QUEUE_TIMEOUT", 3*time.Second)      // 排队超时
-	reportTimeout   = envDur("REPORT_TIMEOUT", 15*time.Second)    // 单次报表计算超时
-	parseTimeout    = envDur("PARSE_TIMEOUT", 120*time.Second)    // 共享日志解析超时
+	reportWorkers   = envInt("REPORT_WORKERS", 2, 1, 64)       // 同时进行的重型报表计算
+	reportQueueSize = envInt("REPORT_QUEUE_SIZE", 8, 0, 1024)  // 最大排队任务
+	queueTimeout    = envDur("QUEUE_TIMEOUT", 3*time.Second)   // 排队超时
+	reportTimeout   = envDur("REPORT_TIMEOUT", 15*time.Second) // 单次报表计算超时
+	parseTimeout    = envDur("PARSE_TIMEOUT", 120*time.Second) // 共享日志解析超时
+	parseWorkers    = envInt("PARSE_WORKERS", 1, 1, 64)
+	sortBudget      = int64(envInt("SORT_CACHE_MB", 8, 0, 4096)) << 20
+	locationBudget  = int64(envInt("LOCATION_CACHE_MB", 16, 1, 4096)) << 20
 	fileCacheBytes  = int64(envInt("FILE_CACHE_MB", 96, 8, 4096)) << 20
+	snapshotLimit   = int64(envInt("SNAPSHOT_LIMIT_MB", 192, 8, 8192)) << 20
 	reportCacheSize = int64(envInt("REPORT_CACHE_MB", 32, 0, 4096)) << 20
 	reportCacheTTL  = envDur("REPORT_CACHE_TTL", 10*time.Second)
 	lookupQueueCap  = envInt("LOOKUP_QUEUE_SIZE", 1024, 16, 1<<20)

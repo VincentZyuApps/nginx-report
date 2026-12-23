@@ -10,6 +10,7 @@ import (
 type lruCache struct {
 	mu       sync.Mutex
 	maxBytes int64
+	used     int64
 	ll       *list.List
 	elems    map[string]*list.Element
 }
@@ -46,8 +47,15 @@ func (c *lruCache) put(key string, value interface{}, bytes int64) []evicted {
 	if bytes <= 0 {
 		bytes = 1
 	}
+	if bytes > c.maxBytes {
+		c.mu.Unlock()
+		c.remove(key)
+		return nil
+	}
+	c.used += bytes
 	if el, ok := c.elems[key]; ok {
 		ent := el.Value.(*lruEntry)
+		c.used -= ent.bytes
 		c.ll.MoveToFront(el)
 		ent.bytes = bytes
 		ent.value = value
@@ -55,7 +63,7 @@ func (c *lruCache) put(key string, value interface{}, bytes int64) []evicted {
 		c.elems[key] = c.ll.PushFront(&lruEntry{key: key, bytes: bytes, value: value})
 	}
 	var out []evicted
-	for c.ll.Len() > 1 && c.sizeLocked() > c.maxBytes {
+	for c.used > c.maxBytes {
 		back := c.ll.Back()
 		if back == nil {
 			break
@@ -65,6 +73,7 @@ func (c *lruCache) put(key string, value interface{}, bytes int64) []evicted {
 			break // 至少保留刚放入的条目
 		}
 		c.ll.Remove(back)
+		c.used -= ent.bytes
 		delete(c.elems, ent.key)
 		out = append(out, evicted{key: ent.key, value: ent.value})
 	}
@@ -77,17 +86,11 @@ func (c *lruCache) remove(key string) (interface{}, bool) {
 	defer c.mu.Unlock()
 	if el, ok := c.elems[key]; ok {
 		ent := c.ll.Remove(el).(*lruEntry)
+		c.used -= ent.bytes
 		delete(c.elems, ent.key)
 		return ent.value, true
 	}
 	return nil, false
-}
-
-func (c *lruCache) sizeLocked() (n int64) {
-	for el := c.ll.Front(); el != nil; el = el.Next() {
-		n += el.Value.(*lruEntry).bytes
-	}
-	return n
 }
 
 type evicted struct {

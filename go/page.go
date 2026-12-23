@@ -1,47 +1,46 @@
 package main
 
 import (
+	"container/heap"
+	"context"
 	"net/url"
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
-	"time"
 )
 
-// pageCacheItem 缓存排序后的行顺序（索引），翻页时复用。
-type sortIndexEntry struct {
-	rows    []*Row
-	expires time.Time
+var sortIndex = newLRU(sortBudget)
+
+type rankHeap struct {
+	ids    []int
+	before func(int, int) bool
 }
 
-var (
-	sortIndexMu sync.Mutex
-	sortIndex   = map[string]*sortIndexEntry{}
-)
+func (h rankHeap) Len() int           { return len(h.ids) }
+func (h rankHeap) Less(i, j int) bool { return h.before(h.ids[j], h.ids[i]) }
+func (h rankHeap) Swap(i, j int)      { h.ids[i], h.ids[j] = h.ids[j], h.ids[i] }
+func (h *rankHeap) Push(x any)        { h.ids = append(h.ids, x.(int)) }
+func (h *rankHeap) Pop() any          { n := len(h.ids) - 1; x := h.ids[n]; h.ids = h.ids[:n]; return x }
 
-func sortIndexKey(aggKey string, f filters) string {
-	return aggKey + "\x1f" + f.Sort + "\x1f" + f.Order
-}
-
-// sortRows 返回按 f 排序的行切片；命中排序索引时复用，未命中时排序并登记。
-// 关键改动：不再原地修改共享 Agg.Rows（0.3.0 会污染其他并发请求）。
-func sortedRows(agg *Agg, aggKey string, f filters) []*Row {
-	key := sortIndexKey(aggKey, f)
-	now := time.Now()
-	sortIndexMu.Lock()
-	if e, ok := sortIndex[key]; ok && now.Before(e.expires) {
-		rows := e.rows
-		sortIndexMu.Unlock()
+// Cache integers only: eviction of an aggregate releases all its rows.
+func sortedRows(ctx context.Context, agg *Agg, f filters, start, end int) []*Row {
+	if end == 0 {
+		return nil
+	}
+	key := agg.cacheKey + ":" + strconv.Quote(f.Sort) + ":" + strconv.Quote(f.Order)
+	view := func(ids []int) []*Row {
+		rows := make([]*Row, end-start)
+		for i, id := range ids[start:end] {
+			rows[i] = agg.Rows[id]
+		}
 		return rows
 	}
-	sortIndexMu.Unlock()
-
-	rows := make([]*Row, len(agg.Rows))
-	copy(rows, agg.Rows)
+	if v, ok := sortIndex.get(key); ok && len(v.([]int)) >= end {
+		return view(v.([]int))
+	}
 	isDesc := f.Order == "desc"
-	sort.SliceStable(rows, func(i, j int) bool {
-		x, y := rows[i], rows[j]
+	before := func(i, j int) bool {
+		x, y := agg.Rows[i], agg.Rows[j]
 		switch f.Sort {
 		case "ip":
 			if x.IP != y.IP {
@@ -65,23 +64,35 @@ func sortedRows(agg *Agg, aggKey string, f filters) []*Row {
 			}
 		}
 		return x.IP < y.IP
-	})
-
-	sortIndexMu.Lock()
-	// 排序索引预算：最多 32 份，超限淘汰最早过期者。
-	for len(sortIndex) >= 32 {
-		oldest := ""
-		var ot time.Time
-		for k, v := range sortIndex {
-			if oldest == "" || v.expires.Before(ot) {
-				oldest, ot = k, v.expires
+	}
+	n := len(agg.Rows)
+	k := n
+	if start == 0 && end*8 < n {
+		k = end * 2
+	}
+	ids := make([]int, k)
+	for i := range ids {
+		ids[i] = i
+	}
+	if k < n {
+		h := &rankHeap{ids, before}
+		heap.Init(h)
+		for i := k; i < n; i++ {
+			if i%1024 == 0 && ctx.Err() != nil {
+				return nil
+			}
+			if before(i, ids[0]) {
+				ids[0] = i
+				heap.Fix(h, 0)
 			}
 		}
-		delete(sortIndex, oldest)
 	}
-	sortIndex[key] = &sortIndexEntry{rows: rows, expires: now.Add(reportCacheTTL)}
-	sortIndexMu.Unlock()
-	return rows
+	sort.Slice(ids, func(i, j int) bool { return before(ids[i], ids[j]) })
+	if ctx.Err() != nil {
+		return nil
+	}
+	sortIndex.put(key, ids, int64(len(key)+128+8*k))
+	return view(ids)
 }
 
 func cmpStr(a, b string, desc bool) bool {
@@ -117,12 +128,12 @@ func pad2(n int) string {
 }
 
 // detectOffset 日志时区：优先环境变量，其次日志自身 $time_local 的偏移，最后退回 UTC+8。
-func detectOffset(files []LogFile) int {
+func detectOffset(files []*FileAgg) int {
 	if h, err := strconv.Atoi(tzHours); err == nil && h >= -14 && h <= 14 {
 		return h * 3600
 	}
-	for _, lf := range files {
-		if fa := loadFile(lf); fa != nil && fa.OffSet && fa.Offset != 0 {
+	for _, fa := range files {
+		if fa.OffSet {
 			return fa.Offset
 		}
 	}
@@ -181,7 +192,7 @@ func (a *Agg) buckets(offset int) []Bucket {
 	return out
 }
 
-func (a *Agg) regionTop(limit int) []NameCount {
+func (a *Agg) regionTop(limit int, q url.Values) []NameCount {
 	m := map[string]int{}
 	for _, r := range a.Rows {
 		k := r.Region
@@ -209,7 +220,7 @@ func (a *Agg) regionTop(limit int) []NameCount {
 	}
 	for i := range list {
 		list[i].Pct = list[i].Count * 100 / top
-		list[i].Href = "/?" + a.qWith("region", list[i].Name, "page", "1").Encode()
+		list[i].Href = "/?" + qWith(q, "region", list[i].Name, "page", "1").Encode()
 	}
 	return list
 }
@@ -234,7 +245,7 @@ func (a *Agg) regionOptions() []NameCount {
 	return list
 }
 
-func (a *Agg) serviceOptions() []NameCount {
+func (a *Agg) serviceOptions(q url.Values) []NameCount {
 	list := make([]NameCount, 0, len(a.Services))
 	for k, v := range a.Services {
 		list = append(list, NameCount{Name: k, Count: v})
@@ -251,7 +262,7 @@ func (a *Agg) serviceOptions() []NameCount {
 	}
 	for i := range list {
 		list[i].Pct = list[i].Count * 100 / top
-		list[i].Href = "/?" + a.qWith("service", list[i].Name, "page", "1").Encode()
+		list[i].Href = "/?" + qWith(q, "service", list[i].Name, "page", "1").Encode()
 	}
 	return list
 }
@@ -265,9 +276,9 @@ func sortNameCount(list []NameCount) {
 	})
 }
 
-func (a *Agg) qWith(kv ...string) url.Values {
+func qWith(q url.Values, kv ...string) url.Values {
 	v := url.Values{}
-	for k, arr := range a.curQ() {
+	for k, arr := range q {
 		if len(arr) > 0 {
 			v.Set(k, arr[0])
 		}
@@ -276,14 +287,6 @@ func (a *Agg) qWith(kv ...string) url.Values {
 		v.Set(kv[i], kv[i+1])
 	}
 	return v
-}
-
-// curQ 返回渲染时注入的查询参数；聚合层为 nil 时返回空集合。
-func (a *Agg) curQ() url.Values {
-	if a.qRef != nil {
-		return a.qRef()
-	}
-	return url.Values{}
 }
 
 // bucketHref 点击趋势柱：小时桶落到该小时，天桶落到该天。

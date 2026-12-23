@@ -32,6 +32,7 @@ code{background:var(--card);padding:1px 6px;border-radius:4px}
 <body data-theme="dark">
 <button class="theme-btn" onclick="var r=document.body;r.dataset.theme=r.dataset.theme==='dark'?'light':'dark'">🌙 / ☀️</button>
 <div class="wrap">
+<p class="note">0.4.1 勘误：下文是 0.4.0 历史报告。原验证漏掉了状态码、共享报表竞态、尾行、内存低估等问题，页面比较还会忽略部分 IP 与行数。Python 两组测试条件不同，不能据此计算加速比。请以 0.4.1 源码和 README 为准。</p>
 <header>
   <h1>nginx-report 0.4.0 · 性能优化与架构重构技术报告</h1>
   <div class="meta">2026-12-23 · 实现与报告：opencode（GLM）· 协作：Codex · 简版见 <a href="README.md" style="color:var(--acc)">README.md</a></div>

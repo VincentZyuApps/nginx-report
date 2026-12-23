@@ -3,8 +3,8 @@ package main
 import (
 	"html/template"
 	"net/url"
+	"os"
 	"strings"
-	"time"
 )
 
 // LogFile 是 discoverLogFiles 产出的一个日志文件描述。
@@ -22,36 +22,31 @@ type LogFile struct {
 type Rec struct {
 	TS     int64  // 该行 $time_local 的 unix 秒
 	IP     string // 去重后的字符串
-	Cls    byte   // 状态码首位 2/3/4/5，0=未知
+	Status uint16
 	Host   string // 去重后的字符串
-	Off    int    // 该行记录的时区偏移
 }
 
 // chunk 是一次增量读取解析出的不可变记录块。
 type chunk struct {
-	start, end int64
-	recs       []Rec
+	recs []Rec
 }
 
 // FileAgg 是一个日志文件的解析快照。发布后内容只读，
 // 追加时通过新增 chunk 生成新快照，正在使用旧快照的请求不受影响。
 type FileAgg struct {
-	Path    string
-	Size    int64
-	MTime   time.Time
-	Ino     uint64
-	Chunks  []*chunk
-	First   int64
-	Last    int64
-	Offset  int
-	OffSet  bool // Offset 是否来自真实日志行（区分 UTC 与未检测）
-	Bad     int64
-	LoadMs  int64
-	ReadOff int64 // 已解析到的字节偏移（含 tail 之前的完整行）
-	tail    []byte
-	offSum  int64
-	offCnt  int64
-	Mem     int64 // 估算内存占用，供 LRU 预算
+	Path       string
+	Info       os.FileInfo
+	Generation uint64
+	boundary   string
+	Chunks     []*chunk
+	First      int64
+	Last       int64
+	Offset     int
+	OffSet     bool // Offset 是否来自真实日志行（区分 UTC 与未检测）
+	Bad        int
+	LoadMs     int64
+	ReadOff    int64 // 最后一个完整行的结束位置，半行下次重读
+	Mem        int64 // 估算内存占用，供 LRU 预算
 }
 
 // Row 是聚合后按 IP 展示的一行。
@@ -91,24 +86,22 @@ type NameCount struct {
 
 // Agg 是一次报表聚合的完整快照，可被多请求共享（只读）。
 type Agg struct {
-	Rows    []*Row
-	Hourly  map[int64]int
-	HourErr map[int64]int
-	Status  [6]int
+	Rows     []*Row
+	Hourly   map[int64]int
+	HourErr  map[int64]int
+	Status   [6]int
 	Services map[string]int
-	Total   int
-	Bad     int64
-	Files   int
-	First   int64
-	Last    int64
-	Offset  int
-	SpendMs int64
-	Scanned int
+	Total    int
+	Bad      int
+	Files    int
+	First    int64
+	Last     int64
+	Offset   int
+	SpendMs  int64
+	Scanned  int
 
 	// cacheKey 是本快照在报表缓存中的键，排序索引用它拼接自己的键。
 	cacheKey string
-	// qRef 返回渲染时注入的当前查询参数（仅 renderIndex 使用，聚合层为 nil）。
-	qRef func() url.Values
 }
 
 type filters struct {

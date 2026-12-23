@@ -15,20 +15,20 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
-  # Stage 1: 门禁 —— Go 测试（含 race）与双端一致性准备
+  # Test both editions against the same log files before publishing.
   test:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
-          go-version: '1.21'
+          go-version: '1.21.x'
+          cache-dependency-path: go/go.sum
 
       - name: Install GCC
         run: sudo apt-get update && sudo apt-get install -y gcc
@@ -39,22 +39,30 @@ jobs:
 
       - name: Go test (race)
         working-directory: ./go
-        run: go test -race -run 'TestSmoke|TestDec22' -count=1 -v .
+        run: go test -mod=readonly -race -count=1 -v ./...
 
       - name: Go vet
         working-directory: ./go
         run: go vet ./...
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.12'
 
-      - name: Python import smoke
+      - uses: astral-sh/setup-uv@v6
+      - name: Python regression tests
         working-directory: ./python
         run: |
-          python -m pip install --quiet jinja2 markupsafe fastapi uvicorn
-          python -c "import main; print('python import ok', main.VERSION)"
+          uv venv --python 3.12
+          uv export --frozen --no-dev --no-emit-project | uv pip install --require-hashes -r -
+          .venv/bin/python -B smoke_test.py
+          .venv/bin/python -B -m unittest -v
+
+      - name: Compare live HTTP responses and assert expected statistics
+        run: |
+          go -C go build -mod=readonly -o "$RUNNER_TEMP/server" .
+          python/.venv/bin/python -B scripts/http_check.py "$RUNNER_TEMP/server"
 
   # Stage 2: 版本一致性检查
   check-version:
@@ -63,7 +71,7 @@ jobs:
       version: ${{ steps.ver.outputs.version }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Check dual version sync
         id: ver
@@ -71,7 +79,7 @@ jobs:
           GO_VER=$(sed -n 's/.*const Version = "\(.*\)".*/\1/p' go/version.go)
           PY_VER=$(sed -n 's/^version = "\(.*\)"/\1/p' python/pyproject.toml)
           echo "go=$GO_VER py=$PY_VER"
-          if [ "$GO_VER" != "$PY_VER" ]; then
+          if [[ ! "$GO_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "$GO_VER" != "$PY_VER" ]]; then
             echo "::error::version mismatch go=$GO_VER py=$PY_VER"
             exit 1
           fi
@@ -79,22 +87,26 @@ jobs:
 
   # Stage 3: 构建 Docker 镜像并发布（tag 推送、workflow_dispatch 或提交消息触发）
   build:
+    permissions:
+      contents: read
+      packages: write
     needs: [test, check-version]
     if: >-
       startsWith(github.ref, 'refs/tags/v') ||
       github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' && contains(github.event.head_commit.message, 'build action'))
-    runs-on: ubuntu-latest
+      (github.event_name == 'push' && (contains(github.event.head_commit.message, 'build action') || contains(github.event.head_commit.message, 'build publish')))
+    runs-on: ubuntu-22.04
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
-          go-version: '1.21'
+          go-version: '1.21.x'
+          cache-dependency-path: go/go.sum
 
       - name: Install GCC
         run: sudo apt-get update && sudo apt-get install -y gcc
@@ -107,9 +119,15 @@ jobs:
         working-directory: ./go
         run: CGO_ENABLED=1 go build -o server .
 
-      - name: Verify build
+      - name: Start and verify the exact image to be published
         working-directory: ./go
-        run: ls -la server templates static
+        run: |
+          docker build --label "org.opencontainers.image.version=${{ needs.check-version.outputs.version }}" --label "org.opencontainers.image.revision=$GITHUB_SHA" --label org.opencontainers.image.title=nginx-report -t nginx-report:checked .
+          docker run -d --name smoke -p 127.0.0.1:60419:60419 -e LOOKUP=0 nginx-report:checked
+          trap 'docker rm -f smoke' EXIT
+          curl -fsS --retry 10 --retry-connrefused http://127.0.0.1:60419/ -o "$RUNNER_TEMP/page"
+          grep -F '</html>' "$RUNNER_TEMP/page"
+          curl -fsS http://127.0.0.1:60419/status
 
       - name: Login to Docker Hub
         uses: docker/login-action@v3
@@ -133,17 +151,14 @@ jobs:
           echo "version=$VERSION" >> $GITHUB_OUTPUT
           echo "📦 Build version: $VERSION"
 
-      - name: Build Docker images
-        uses: docker/build-push-action@v6
-        with:
-          context: ./go
-          push: true
-          tags: |
-            vincentzyu233/nginx-report:latest
-            vincentzyu233/nginx-report:${{ steps.version.outputs.version }}
-            ghcr.io/vincentzyuapps/nginx-report:latest
-            ghcr.io/vincentzyuapps/nginx-report:${{ steps.version.outputs.version }}
-          labels: |
-            org.opencontainers.image.title=nginx-report
-            org.opencontainers.image.description=Nginx access log statistics
-            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+      - name: Publish checked image
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          APP_VERSION: ${{ needs.check-version.outputs.version }}
+        run: |
+          for tag in "$VERSION" "$APP_VERSION" latest; do
+            for image in vincentzyu233/nginx-report ghcr.io/vincentzyuapps/nginx-report; do
+              docker tag nginx-report:checked "$image:$tag"
+              docker push "$image:$tag"
+            done
+          done

@@ -5,6 +5,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -19,6 +20,7 @@ const (
 )
 
 var db *sql.DB
+var locationVersion atomic.Uint64
 
 type QueryStatus struct {
 	Total     int     `json:"total"`
@@ -45,8 +47,8 @@ type DBRow struct {
 }
 
 var (
-	cacheMu sync.RWMutex
-	ipCache = map[string]*DBRow{}
+	cacheMu sync.Mutex
+	ipCache = newLRU(locationBudget)
 )
 
 func initDB() {
@@ -80,70 +82,63 @@ func initDB() {
 		}
 	}
 	backfillRegions()
-	loadIPCache()
+	if err := db.Ping(); err != nil {
+		log.Fatal(err)
+	}
+	locationVersion.Add(1)
 }
 
-func loadIPCache() {
-	rows, err := db.Query("SELECT ip, location, api_source, timestamp, IFNULL(country,''), " +
-		"IFNULL(province,''), IFNULL(isp,''), IFNULL(failed,0) FROM ip_cache")
-	if err != nil {
-		return
+func validLocation(r *DBRow, now int64) bool {
+	ttl := int64(cacheTTL)
+	if r.Failed {
+		ttl = failTTL
+	} else if r.Location == "" {
+		ttl = 60
 	}
-	defer rows.Close()
-	cache := map[string]*DBRow{}
-	now := time.Now().Unix()
-	for rows.Next() {
-		var ip, loc, api, c, p, isp string
-		var ts, failed int64
-		if rows.Scan(&ip, &loc, &api, &ts, &c, &p, &isp, &failed) != nil {
-			continue
-		}
-		if now-ts > int64(cacheTTL) {
-			continue
-		}
-		if failed == 1 && now-ts > int64(failTTL) {
-			continue // 失败记录过期后重新排队
-		}
-		cache[ip] = &DBRow{Location: loc, APISrc: api, Failed: failed == 1, Country: c, Province: p, Isp: isp, ts: ts}
-	}
-	cacheMu.Lock()
-	ipCache = cache
-	cacheMu.Unlock()
+	return now-r.ts < ttl
 }
 
 func dbGet(ip string) (*DBRow, bool) {
-	cacheMu.RLock()
-	defer cacheMu.RUnlock()
-	r, ok := ipCache[ip]
-	return r, ok
+	if db == nil {
+		return nil, false
+	}
+	now := time.Now().Unix()
+	if v, ok := ipCache.get(ip); ok {
+		r := v.(*DBRow)
+		if validLocation(r, now) {
+			return r, r.Failed || r.Location != ""
+		}
+	}
+	cacheMu.Lock()
+	defer cacheMu.Unlock()
+	r := &DBRow{}
+	err := db.QueryRow(`SELECT IFNULL(location,''), IFNULL(api_source,''), timestamp,IFNULL(country,''),IFNULL(province,''),IFNULL(isp,''),IFNULL(failed,0) FROM ip_cache WHERE ip=?`, ip).Scan(&r.Location, &r.APISrc, &r.ts, &r.Country, &r.Province, &r.Isp, &r.Failed)
+	if err != nil || !validLocation(r, now) {
+		r = &DBRow{ts: now}
+	}
+	remember(ip, r)
+	return r, r.Failed || r.Location != ""
 }
 
-// cacheEntries 取一份指针快照，让一次请求内的迭代视图保持一致。
-func cacheEntries() map[string]*DBRow {
-	cacheMu.RLock()
-	defer cacheMu.RUnlock()
-	out := make(map[string]*DBRow, len(ipCache))
-	for k, v := range ipCache {
-		out[k] = v
-	}
-	return out
+func remember(ip string, r *DBRow) {
+	ipCache.put(ip, r, int64(384+len(ip)+len(r.Location)+len(r.APISrc)+len(r.Country)+len(r.Province)+len(r.Isp)))
 }
 
 func dbSet(ip, location, apiSource string) {
 	c, p, isp := normalizeLocation(location)
-	db.Exec("INSERT OR REPLACE INTO ip_cache VALUES (?,?,?,?,?,?,?,0)",
-		ip, location, apiSource, time.Now().Unix(), c, p, isp)
 	cacheMu.Lock()
-	ipCache[ip] = &DBRow{Location: location, APISrc: apiSource, Country: c, Province: p, Isp: isp, ts: time.Now().Unix()}
-	cacheMu.Unlock()
+	defer cacheMu.Unlock()
+	now := time.Now().Unix()
+	_, err := db.Exec("INSERT OR REPLACE INTO ip_cache (ip,location,api_source,timestamp,country,province,isp,failed) VALUES (?,?,?,?,?,?,?,?)", ip, location, apiSource, now, c, p, isp, location == "")
+	if err != nil {
+		log.Printf("save location: %v", err)
+	}
+	remember(ip, &DBRow{Location: location, APISrc: apiSource, Country: c, Province: p, Isp: isp, ts: now, Failed: location == ""})
+	locationVersion.Add(1)
 }
 
 func dbFail(ip string) {
-	db.Exec("INSERT OR REPLACE INTO ip_cache VALUES (?,?,?,?,?,?,?,1)",
-		ip, "", "", time.Now().Unix(), "", "", "")
-	cacheMu.Lock()
-	ipCache[ip] = &DBRow{Failed: true, ts: time.Now().Unix()}
-	cacheMu.Unlock()
+	dbSet(ip, "", "")
 }
 
 // backfillRegions 复用已缓存的文本属地补齐结构化列，纯字符串处理、不产生网络请求。

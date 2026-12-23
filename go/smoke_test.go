@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -8,7 +9,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -17,9 +17,9 @@ import (
 func writeLogs(t *testing.T, dir string) {
 	date := "22/Dec/2026"
 	services := map[string]string{
-		"access.log":         "",
-		"app.access.log":     "app.example.com",
-		"api.access.log.1":   "api.example.com",
+		"access.log":       "",
+		"app.access.log":   "app.example.com",
+		"api.access.log.1": "api.example.com",
 	}
 	for name, host := range services {
 		f, err := os.Create(filepath.Join(dir, name))
@@ -55,7 +55,7 @@ func TestSmoke(t *testing.T) {
 
 	// 1) 首次解析：3 文件，记录数 15000
 	var total1 int
-	agg := buildAgg(files, filters{Range: "all"}, 0, 1<<61, newWorkCtx(time.Second))
+	agg := buildAgg(files, filters{Range: "all"}, 0, 1<<61, context.Background())
 	if agg == nil {
 		t.Fatal("agg nil")
 	}
@@ -105,8 +105,8 @@ func TestSmoke(t *testing.T) {
 	}
 
 	// 4) 报表缓存：同条件第二次聚合直接命中（SpendMs 一致且对象相同）
-	aggA := buildAgg(files, filters{Range: "all"}, 0, 1<<61, newWorkCtx(time.Second))
-	aggB := buildAgg(files, filters{Range: "all"}, 0, 1<<61, newWorkCtx(time.Second))
+	aggA := buildAgg(files, filters{Range: "all"}, 0, 1<<61, context.Background())
+	aggB := buildAgg(files, filters{Range: "all"}, 0, 1<<61, context.Background())
 	if aggA != aggB {
 		t.Fatal("report cache miss")
 	}

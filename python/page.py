@@ -1,79 +1,45 @@
 """📄 页面组装：排序索引缓存、分页与模板数据（对应 Go 的 page.go）。"""
 
-import threading
-import time
-from functools import cmp_to_key
-from urllib.parse import quote_plus, urlencode
+import heapq
+from urllib.parse import urlencode
 
 from markupsafe import Markup
 
-from config import REPORT_CACHE_TTL
+from config import SORT_CACHE_MB
+from cache import LRU
 from locations import UNKNOWN_REGION as UNKNOWN_REGION_REF
 
 # ==================== 排序索引缓存 ====================
 
-_sort_lock = threading.Lock()
-_sort_index = {}  # key -> (rows, expires)
+_sort_index = LRU(SORT_CACHE_MB << 20)
 
 
-def sorted_rows(agg, f):
-    """返回按 f 排序的行切片；命中排序索引时复用，未命中时排序并登记。
+def sorted_rows(agg, f, start, end, ctx):
+    field, desc = f['sort'], f['order'] == 'desc'
+    key = agg['cache_key'], field, desc
+    indices = _sort_index.get(key)
+    rows = agg['rows']
+    if indices is None or len(indices) < end:
+        def rank(i):
+            if i % 1024 == 0:
+                ctx.check()
+            r = rows[i]
+            return (-r['count'] if desc else r['count'], r['ip'])
 
-    关键改动：不再原地修改共享 agg["rows"]（0.3.0 会污染其他并发请求）。
-    """
-    key = agg.get("cache_key", "") + "\x1f" + f["sort"] + "\x1f" + f["order"]
-    now = time.monotonic()
-    with _sort_lock:
-        e = _sort_index.get(key)
-        if e is not None and now < e[1]:
-            return e[0]
-        # 淘汰过期项
-        for k in [k for k, v in _sort_index.items() if now >= v[1]]:
-            del _sort_index[k]
-
-    rows = _sort_copy(agg["rows"])
-    _sort_rows(rows, f)
-
-    with _sort_lock:
-        while len(_sort_index) >= 32:
-            oldest = min(_sort_index, key=lambda k: _sort_index[k][1])
-            del _sort_index[oldest]
-        _sort_index[key] = (rows, now + REPORT_CACHE_TTL)
-    return rows
-
-
-def _sort_copy(rows):
-    return rows.copy()
-
-
-def _sort_rows(rows, f):
-    is_desc = f["order"] == "desc"
-
-    def less(x, y):
-        s = f["sort"]
-        if s == "ip":
-            if x["ip"] != y["ip"]:
-                return (x["ip"] > y["ip"]) if is_desc else (x["ip"] < y["ip"])
-            return x["count"] > y["count"]
-        if s == "location":
-            if x["region"] != y["region"]:
-                return (x["region"] > y["region"]) if is_desc else (x["region"] < y["region"])
-        elif s == "service":
-            if x["service"] != y["service"]:
-                return (x["service"] > y["service"]) if is_desc else (x["service"] < y["service"])
+        ids = range(len(rows))
+        if field in ('ip', 'location', 'service'):
+            attr = 'region' if field == 'location' else field
+            indices = list(ids)
+            if field != 'ip':
+                indices.sort(key=lambda i: rows[i]['ip'])
+            indices.sort(key=lambda i: rows[i][attr], reverse=desc)
+        elif not start and end * 8 < len(rows):
+            indices = heapq.nsmallest(2 * end, ids, key=rank)
         else:
-            if x["count"] != y["count"]:
-                return (x["count"] > y["count"]) if is_desc else (x["count"] < y["count"])
-        return x["ip"] < y["ip"]
-
-    def cmp(x, y):
-        if less(x, y):
-            return -1
-        if less(y, x):
-            return 1
-        return 0
-
-    rows.sort(key=cmp_to_key(cmp))
+            indices = sorted(ids, key=rank)
+        ctx.check()
+        _sort_index.put(key, indices, 256 + len(indices)*40 + len(field)*4)
+    return [rows[i] for i in indices[start:end]]
 
 
 # ==================== 通用小工具 ====================
@@ -100,17 +66,6 @@ def go_href(s):
     """🔗 href="{{.URL ...}}" 是 html/template 的 URL 属性 + htmlEscaper 语境：
     & 转 &amp;、+ 转 &#43;，= 与 %XX 原样保留。返回 Markup 免得模板二次转义。"""
     return Markup(go_text(s))
-
-
-def go_query_href(s):
-    """🔗 html/template 会把 href="/?{{.Q.Encode}}" 的动态段当作单个查询片段转义，
-    且使用小写十六位，这里逐字复现，保证两端 href 完全一致。"""
-    return re_lower_hex(quote_plus(s, safe=""))
-
-
-def re_lower_hex(s):
-    import re
-    return re.sub("%([0-9A-F]{2})", lambda m: m.group(0).lower(), s)
 
 
 def tz_text(off):

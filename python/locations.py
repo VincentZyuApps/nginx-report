@@ -5,7 +5,9 @@ import sqlite3
 import threading
 import time
 
-from config import DB_PATH, LOOKUP_QUEUE_SIZE
+from config import DB_PATH, LOOKUP_QUEUE_SIZE, LOCATION_CACHE_MB
+from cache import LRU
+from collections import deque
 
 CACHE_TTL = 30 * 24 * 3600  # IP→属地 缓存有效期
 FAIL_TTL = 6 * 3600         # 查询失败冷却
@@ -16,7 +18,24 @@ UNKNOWN_REGION = "未查询"    # 属地分布里没有缓存结果的分组名
 query_status = {"total": 0, "done": 0, "running": False, "api": "", "retry": 0, "next_retry": 0}
 query_lock = threading.Lock()
 cache_lock = threading.Lock()
-ip_cache = {}
+ip_cache = LRU(LOCATION_CACHE_MB << 20)
+_version = 0
+_ready = False
+
+
+def location_version():
+    with cache_lock:
+        return _version
+
+
+def _remember(ip, row):
+    ip_cache.put(ip, row, 768 + 4 * sum(len(x) for x in row.values() if isinstance(x, str)))
+
+
+def _changed():
+    global _version
+    with cache_lock:
+        _version += 1
 
 _db_local = threading.local()
 
@@ -30,6 +49,7 @@ def db_conn():
 
 
 def init_db():
+    global _ready
     d = os.path.dirname(DB_PATH)
     if d:
         os.makedirs(d, exist_ok=True)
@@ -46,56 +66,49 @@ def init_db():
     c.commit()
 
     backfill_regions()
-    load_ip_cache()
-
-
-def load_ip_cache():
-    try:
-        rows = db_conn().execute(
-            "SELECT ip, location, api_source, timestamp, IFNULL(country,''), "
-            "IFNULL(province,''), IFNULL(isp,''), IFNULL(failed,0) FROM ip_cache").fetchall()
-    except sqlite3.Error:
-        return
-    cache = {}
-    now = int(time.time())
-    for ip, loc, api, ts, country, province, isp, failed in rows:
-        if loc is None or api is None or ts is None:
-            continue  # Go 把 NULL 扫描进字符串会报错，整行丢弃
-        if now - ts > CACHE_TTL:
-            continue
-        if failed == 1 and now - ts > FAIL_TTL:
-            continue  # 失败记录过期后重新排队
-        cache[ip] = {"location": loc, "api": api, "failed": failed == 1,
-                     "country": country, "province": province, "isp": isp}
-    with cache_lock:
-        ip_cache.clear()
-        ip_cache.update(cache)
+    _ready = True
+    _changed()
 
 
 def db_get(ip):
+    now = int(time.time())
+    row = ip_cache.get(ip)
+    if row is not None and row['expires'] > now:
+        return None if row.get('missing') else row
+    if not _ready:
+        return None
     with cache_lock:
-        return ip_cache.get(ip)
+        data = db_conn().execute("SELECT location, api_source, timestamp, IFNULL(country,''), "
+                                 "IFNULL(province,''), IFNULL(isp,''), IFNULL(failed,0) "
+                                 "FROM ip_cache WHERE ip=?", (ip,)).fetchone()
+        if data:
+            loc, api, ts, country, province, isp, failed = data
+            expires = (ts or 0) + (FAIL_TTL if failed else CACHE_TTL)
+            if now < expires:
+                row = dict(location=loc or '', api=api or '', failed=bool(failed), country=country,
+                           province=province, isp=isp, expires=expires)
+                _remember(ip, row)
+                return row
+        _remember(ip, dict(missing=True, expires=now+60))
+    return None
 
 
 def db_set(ip, location, api_source):
+    global _version
     country, province, isp = normalize_location(location)
     c = db_conn()
-    c.execute("INSERT OR REPLACE INTO ip_cache VALUES (?,?,?,?,?,?,?,0)",
-              (ip, location, api_source, int(time.time()), country, province, isp))
-    c.commit()
+    now = int(time.time())
     with cache_lock:
-        ip_cache[ip] = {"location": location, "api": api_source, "failed": False,
-                        "country": country, "province": province, "isp": isp}
+        with c:
+            c.execute('INSERT OR REPLACE INTO ip_cache (ip,location,api_source,timestamp,country,province,isp,failed) '
+                      'VALUES (?,?,?,?,?,?,?,?)', (ip, location, api_source, now, country, province, isp, not location))
+        _remember(ip, dict(location=location, api=api_source, failed=not location, country=country,
+                           province=province, isp=isp, expires=now+(CACHE_TTL if location else FAIL_TTL)))
+        _version += 1
 
 
 def db_fail(ip):
-    c = db_conn()
-    c.execute("INSERT OR REPLACE INTO ip_cache VALUES (?,?,?,?,?,?,?,1)",
-              (ip, "", "", int(time.time()), "", "", ""))
-    c.commit()
-    with cache_lock:
-        ip_cache[ip] = {"location": "", "api": "", "failed": True,
-                        "country": "", "province": "", "isp": ""}
+    db_set(ip, '', '')
 
 
 def backfill_regions():
@@ -202,23 +215,6 @@ def simplify_isp(s):
     return s[:15] if len(s) > 15 else s
 
 
-class _CacheSnapshot:
-    """cache_entries 的上下文管理器：进入时复制一份快照。"""
-
-    def __enter__(self):
-        with cache_lock:
-            self.snap = dict(ip_cache)
-        return self.snap
-
-    def __exit__(self, *exc):
-        return False
-
-
-def cache_entries():
-    """取一份属地缓存快照（with 语法），让一次请求内的迭代视图保持一致。"""
-    return _CacheSnapshot()
-
-
 # ==================== 后台查询队列（0.4.0：去重 + 有界 + 持续工作线程） ====================
 
 class LookupQueue:
@@ -226,7 +222,7 @@ class LookupQueue:
         self.cap = cap
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
-        self._pending = []
+        self._pending = deque()
         self._queued = set()
         self._stopped = False
 
@@ -240,6 +236,10 @@ class LookupQueue:
                     continue
                 self._queued.add(ip)
                 self._pending.append(ip)
+                with query_lock:
+                    if not query_status['running']:
+                        query_status.update(total=0, done=0, running=True, api='')
+                    query_status['total'] += 1
             self._cond.notify()
         return dropped
 
@@ -249,9 +249,13 @@ class LookupQueue:
                 self._cond.wait()
             if not self._pending:
                 return None
-            ip = self._pending.pop(0)
-            self._queued.discard(ip)
-            return ip
+            return self._pending.popleft()
+
+    def finish(self, ip):
+        with self._cond, query_lock:
+            self._queued.remove(ip)
+            query_status['done'] += 1
+            query_status.update(running=bool(self._queued), retry=0, next_retry=0)
 
 
 lookup_queue = LookupQueue(LOOKUP_QUEUE_SIZE)
@@ -260,35 +264,35 @@ _lookup_lock = threading.Lock()
 
 
 def _lookup_worker():
-    from api import fetch_location_with_source
     while True:
         ip = lookup_queue.take()
         if ip is None:
             return
-        r = db_get(ip)
-        if r is not None and (r["location"] or r["failed"]):
-            continue
-        delay = 1
-        loc = api = ""
-        for attempt in range(MAX_RETRY):
-            loc, api = fetch_location_with_source(ip)
-            with query_lock:
-                if api:
-                    query_status["api"] = api
-                query_status["retry"] = attempt
-                query_status["next_retry"] = 0
-            if loc:
-                break
-            with query_lock:
-                query_status["next_retry"] = delay
-            time.sleep(delay)
-            if delay < 8:
-                delay *= 2
+        try:
+            _lookup_one(ip)
+        except Exception as exc:
+            print('lookup failed:', type(exc).__name__)
+        finally:
+            lookup_queue.finish(ip)
+        time.sleep(0.02)
+
+
+def _lookup_one(ip):
+    from api import fetch_location_with_source
+    if db_get(ip) is not None:
+        return
+    for attempt in range(MAX_RETRY):
+        loc, api = fetch_location_with_source(ip)
+        with query_lock:
+            query_status.update(api=api or '', retry=attempt, next_retry=0)
         if loc:
             db_set(ip, loc, api)
-        else:
-            db_fail(ip)
-        time.sleep(0.02)
+            return
+        if attempt+1 < MAX_RETRY:
+            with query_lock:
+                query_status['next_retry'] = 2 ** attempt
+            time.sleep(2 ** attempt)
+    db_fail(ip)
 
 
 def start_pending(ips):

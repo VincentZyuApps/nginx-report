@@ -7,6 +7,7 @@ import time
 
 import main as m
 import config
+import report
 import logs
 from parser import parse_access_line, parse_time_local
 from work import WorkCtx
@@ -33,10 +34,10 @@ def write_logs(d):
 
 def main_test():
     d = tempfile_dir()
-    config.LOG_DIR = d
+    config.LOG_DIR = m.LOG_DIR = d
     config.DB_PATH = os.path.join(d, "data.db")
     config.LOOKUP = False
-    m.LOOKUP = False
+    m.LOOKUP = report.LOOKUP = False
     write_logs(d)
 
     files = logs.discover_log_files(d)
@@ -44,7 +45,7 @@ def main_test():
 
     # 1) 首次解析：3 文件，记录数 15000
     agg = m.build_agg(d, files, {"range": "all", "from": "", "to": "", "service": "",
-                                 "region": "", "q": ""}, 0, 1 << 61, WorkCtx(5))
+                                 "region": "", "q": ""}, WorkCtx(5))
     assert agg is not None
     assert agg["total"] == 15000, f"total={agg['total']}"
 
@@ -79,8 +80,9 @@ def main_test():
 
     # 4) 报表缓存：同条件第二次聚合直接命中（对象相同）
     f0 = {"range": "all", "from": "", "to": "", "service": "", "region": "", "q": ""}
-    agg_a = m.build_agg(d, files, f0, 0, 1 << 61, WorkCtx(5))
-    agg_b = m.build_agg(d, files, f0, 0, 1 << 61, WorkCtx(5))
+    agg_a = m.build_agg(d, files, f0, WorkCtx(5))
+    agg_b = m.build_agg(d, files, f0, WorkCtx(5))
+    assert agg_a['status'][2:5] == [15001, 0, 1]
     assert agg_a is agg_b, "report cache miss"
 
     # 5) 排序不污染共享快照
@@ -122,7 +124,7 @@ class FakeRequest:
 
 
 def fake_request(qs):
-    return FakeRequest("/" + qs)
+    return FakeRequest(qs)
 
 
 if __name__ == "__main__":

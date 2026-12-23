@@ -3,6 +3,8 @@
 0.4.0 架构：config/version/parser/logs/cache/work/report/page/locations/api 各司其职。
 """
 
+import asyncio
+from contextlib import asynccontextmanager
 import json
 import os
 from urllib.parse import urlencode
@@ -15,26 +17,29 @@ from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from api import fetch_location_with_source  # noqa: F401  保持与 Go 的 api.go 对称导入
 from config import (DB_PATH, LOG_DIR, LOOKUP, PORT, QUEUE_TIMEOUT, REPORT_QUEUE_SIZE,
                     REPORT_TIMEOUT, REPORT_WORKERS)
-from locations import (cache_entries, db_get, init_db, lookup_queue,
+from locations import (db_get, init_db,
                        region_key, snapshot_query_status, start_pending)
 from logs import discover_log_files
-from page import (bucket_href, buckets, go_query_href, go_text, group_num,
+from page import (bucket_href, buckets, go_text, group_num,
                   make_url, region_options, region_top, service_options,
                   sorted_rows, tz_text)
-from report import build_agg, detect_offset, resolve_range
+from report import build_agg
 from version import VERSION
-from work import BusyError, CanceledError, Sem, TimeoutError_, WorkCtx, report_sem
+from work import BusyError, WorkCtx, report_sem
 
-app = FastAPI(version=VERSION)
-templates = Jinja2Templates(directory="templates")# Go 的 html/template 保留模板文件末尾换行，这里对齐，保证两端逐字节可比。
+
+@asynccontextmanager
+async def lifespan(app):
+    init_db()
+    yield
+
+
+app = FastAPI(version=VERSION, lifespan=lifespan)
+templates = Jinja2Templates(directory="templates")
 templates.env.keep_trailing_newline = True
 app.mount("/static", StaticFiles(directory="static"), "static")
-
-# 排队等待信号量：与计算信号量分离，等待阶段响应取消。
-_queue_sem = Sem(REPORT_QUEUE_SIZE * 64, REPORT_QUEUE_SIZE * 64)  # 宽松占位：实际限流靠 report_sem
 
 
 # ==================== 模板函数 ====================
@@ -72,7 +77,20 @@ def _get_q(params, key, default=""):
     return params[key] if key in params else default
 
 
-def render_index(request: Request):
+def render_index(request: Request, parent=None):
+    parent = parent or WorkCtx()
+    report_sem.acquire(QUEUE_TIMEOUT, parent)
+    try:
+        ctx = WorkCtx(REPORT_TIMEOUT, parent)
+        ctx.check()
+        page = _render(request, ctx)
+        ctx.check()
+        return page
+    finally:
+        report_sem.release()
+
+
+def _render(request, ctx):
     params = request.query_params
     f = {
         "range": _get_q(params, "range", "7d"),
@@ -99,27 +117,9 @@ def render_index(request: Request):
         f["range"] = "7d"
 
     files = discover_log_files(LOG_DIR)
-    off = detect_offset(files, LOG_DIR)
-    start, stop, range_label = resolve_range(f, off)
-
-    # 0.4.0：有界并发 + 超时；过载/取消时降级为繁忙页。
-    ctx = WorkCtx(REPORT_TIMEOUT)
-    try:
-        report_sem.acquire(QUEUE_TIMEOUT, ctx)
-    except (BusyError, TimeoutError_, CanceledError):
-        return _busy_page(f, params)
-    try:
-        agg = build_agg(LOG_DIR, files, f, start, stop, ctx)
-    except (CanceledError, TimeoutError_):
-        return _busy_page(f, params)
-    finally:
-        report_sem.release()
-    if agg is None:
-        return _busy_page(f, params)
-
-    rows = sorted_rows(agg, f)
-
-    total = len(rows)
+    agg = build_agg(LOG_DIR, files, f, ctx=ctx)
+    off, range_label = agg['offset'], agg['range_label']
+    total = len(agg['rows'])
     pages = (total + f["size"] - 1) // f["size"]
     if pages < 1:
         pages = 1
@@ -128,7 +128,8 @@ def render_index(request: Request):
     first = (f["page"] - 1) * f["size"]
     if first > total:
         first = total
-    view = rows[first:first + f["size"]]
+    view = sorted_rows(agg, f, first, min(total, first + f['size']), ctx)
+    ctx.check()
 
     # 0.4.0：只把当前页的待查询 IP 交给后台队列。
     pending = sum(1 for r in view if r["status"] == "pending")
@@ -193,7 +194,7 @@ def render_index(request: Request):
         "f": f,
         "q": q,
         "q_encoded": q_encoded,
-        "q_href": Markup("/?" + go_query_href(q_encoded)),  # html/template 把 /? 后的动态段整段按查询片段转义
+        "q_href": url(),
         "log_files": files,
         "tz_off": off,
         "tz_label": Markup(go_text(tz_text(off))),
@@ -220,56 +221,43 @@ def render_index(request: Request):
     }
 
 
-def _busy_page(f, params):
-    """过载或取消时的降级页：保留筛选参数，提示稍后重试。"""
-    q = {k: params[k] for k in params}
-    return {
-        "agg": {"rows": [], "hourly": {}, "hour_err": {}, "status": [0] * 6,
-                "services": {}, "total": 0, "bad": 0, "files": 0, "first": 0,
-                "last": 0, "spend_ms": 0, "scanned": 0},
-        "rows": [],
-        "total_rows": 0,
-        "pages": 1,
-        "f": f,
-        "q": q,
-        "q_encoded": "",
-        "q_href": Markup("/?"),
-        "log_files": [],
-        "tz_off": 8 * 3600,
-        "tz_label": Markup("UTC+8"),
-        "range_label": "服务器繁忙",
-        "coverage": "当前计算资源紧张，请稍后刷新重试",
-        "buckets": [],
-        "region_top": [],
-        "region_ops": [],
-        "service_ops": [],
-        "running": False,
-        "qs": snapshot_query_status(),
-        "version": VERSION,
-        "pending": 0,
-        "max_bucket": 1,
-        "has_prev": False,
-        "has_next": False,
-        "prev_page": 1,
-        "next_page": 1,
-        "page_window": [1],
-        "show_jump": False,
-        "url": make_url(q),
-        "sort_url": lambda col: "/?",
-        "arrow": lambda col: "↕",
-    }
+_inflight = set()
+
+
+async def _serve(request, template):
+    # Bound submissions before the executor's own (unbounded) wait queue.
+    parent = WorkCtx()
+
+    def render():
+        return templates.TemplateResponse(request, template, render_index(request, parent))
+
+    try:
+        if len(_inflight) >= REPORT_WORKERS + REPORT_QUEUE_SIZE:
+            raise BusyError()
+        task = asyncio.create_task(asyncio.to_thread(render))
+        _inflight.add(task)
+        task.add_done_callback(_inflight.discard)
+        while not task.done():
+            await asyncio.wait([task], timeout=.05)
+            if not task.done() and await request.is_disconnected():
+                parent.cancel()
+        return task.result()
+    except BusyError:
+        return Response('报表暂不可用，请稍后重试', 503, {'Retry-After': '3'}, media_type='text/plain')
+    finally:
+        parent.cancel()
 
 
 # ==================== 路由 ====================
 
 @app.get("/", response_class=HTMLResponse)
-def index(request: Request):
-    return templates.TemplateResponse(request, "index.html", render_index(request))
+async def index(request: Request):
+    return await _serve(request, 'index.html')
 
 
 @app.get("/partial", response_class=HTMLResponse)
-def partial(request: Request):
-    return templates.TemplateResponse(request, "main.html", render_index(request))
+async def partial(request: Request):
+    return await _serve(request, 'main.html')
 
 
 @app.get("/status")
@@ -336,7 +324,6 @@ async def go_style_http_error(request: Request, exc: StarletteHTTPException):
 # ==================== main ====================
 
 if __name__ == "__main__":
-    init_db()
     print(f"nginx-report {VERSION} on :{PORT} (log_dir={LOG_DIR} db={DB_PATH} lookup={LOOKUP} "
           f"workers={REPORT_WORKERS} queue={REPORT_QUEUE_SIZE} fileCacheMB={os.getenv('FILE_CACHE_MB', '96')})")
     uvicorn.run(app, host="0.0.0.0", port=PORT)

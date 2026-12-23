@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"html/template"
 	"log"
 	"net/http"
@@ -17,20 +19,23 @@ func logPrintf(format string, args ...interface{}) { log.Printf(format, args...)
 
 var tmpl *template.Template
 
-func indexHandler(c *gin.Context) {
-	pd := renderIndex(c)
-	c.Header("Content-Type", "text/html; charset=utf-8")
-	if err := tmpl.ExecuteTemplate(c.Writer, "index.html", pd); err != nil {
-		logPrintf("render index: %v", err)
-	}
-}
+func indexHandler(c *gin.Context) { servePage(c, "index.html") }
 
-func partialHandler(c *gin.Context) {
+func partialHandler(c *gin.Context) { servePage(c, "main.html") }
+func servePage(c *gin.Context, name string) {
 	pd := renderIndex(c)
-	c.Header("Content-Type", "text/html; charset=utf-8")
-	if err := tmpl.ExecuteTemplate(c.Writer, "main.html", pd); err != nil {
-		logPrintf("render partial: %v", err)
+	if pd == nil {
+		c.Header("Retry-After", "3")
+		c.String(503, "报表暂不可用，请稍后重试")
+		return
 	}
+	var buf bytes.Buffer
+	if err := tmpl.ExecuteTemplate(&buf, name, pd); err != nil {
+		logPrintf("template: %v", err)
+		c.String(500, "渲染失败")
+		return
+	}
+	c.Data(200, "text/html; charset=utf-8", buf.Bytes())
 }
 
 func statusHandler(c *gin.Context) {
@@ -97,21 +102,20 @@ func renderIndex(c *gin.Context) *PageData {
 		f.Range = "7d"
 	}
 
-	files := discoverLogFiles()
-	off := detectOffset(files)
-	from, to, rangeLabel := f.resolveRange(off)
-
-	// 有界并发 + 超时：拿不到计算名额时退回旧缓存或 503。
-	ctx := newWorkCtx(reportTimeout)
-	release, err := reportSem.acquireCtx(ctx)
-	if err != nil {
-		return busyPage(c, f)
+	release, ok := reportSem.acquire(c.Request.Context(), queueTimeout)
+	if !ok {
+		return nil
 	}
 	defer release()
-	agg := buildAgg(files, f, from, to, ctx)
-	if agg == nil {
-		return busyPage(c, f) // 计算被取消（客户端断开/超时）
+	ctx, cancel := context.WithTimeout(c.Request.Context(), reportTimeout)
+	defer cancel()
+	files := discoverLogFiles()
+	agg := buildAgg(files, f, 0, 0, ctx)
+	if agg == nil || ctx.Err() != nil {
+		return nil
 	}
+	off := agg.Offset
+	_, _, rangeLabel := f.resolveRange(off)
 	// 合并默认参数后的查询串（与 0.3.0 及 Python 版一致的链接口径），
 	// 须在 regionTop/serviceOptions 等 href 生成之前注入。
 	q := url.Values{}
@@ -137,12 +141,7 @@ func renderIndex(c *gin.Context) *PageData {
 			q.Del(kv[0])
 		}
 	}
-	mergedQ := q
-	agg.qRef = func() url.Values { return mergedQ }
-
-	rows := sortedRows(agg, agg.cacheKey, f)
-
-	total := len(rows)
+	total := len(agg.Rows)
 	pages := (total + f.Size - 1) / f.Size
 	if pages < 1 {
 		pages = 1
@@ -158,7 +157,11 @@ func renderIndex(c *gin.Context) *PageData {
 	if end > total {
 		end = total
 	}
-	view := rows[start:end]
+	q.Set("page", strconv.Itoa(f.Page))
+	view := sortedRows(ctx, agg, f, start, end)
+	if ctx.Err() != nil {
+		return nil
+	}
 
 	// 0.4.0：只把当前页的待查询 IP 交给后台队列。
 	pending := 0
@@ -222,9 +225,9 @@ func renderIndex(c *gin.Context) *PageData {
 		RangeLabel: rangeLabel,
 		Coverage:   cover,
 		Buckets:    buckets,
-		RegionTop:  agg.regionTop(8),
+		RegionTop:  agg.regionTop(8, q),
 		RegionOps:  agg.regionOptions(),
-		ServiceOps: agg.serviceOptions(),
+		ServiceOps: agg.serviceOptions(q),
 		Running:    snapshotQueryStatus().Running,
 		QS:         snapshotQueryStatus(),
 		Version:    Version,
@@ -239,29 +242,14 @@ func renderIndex(c *gin.Context) *PageData {
 	}
 }
 
-// busyPage 过载或取消时的降级页：保留筛选参数，提示稍后重试。
-func busyPage(c *gin.Context, f filters) *PageData {
-	q := c.Request.URL.Query()
-	return &PageData{
-		F:          f,
-		Q:          q,
-		Version:    Version,
-		RangeLabel: "服务器繁忙",
-		Coverage:   "当前计算资源紧张，请稍后刷新重试",
-	}
-}
-
 // reportSem 限制同时进行的报表计算数量。
 var reportSem = newSem(reportWorkers, reportQueueSize)
 
 // ==================== main ====================
 
-func main() {
-	applyRuntimeLimits()
-	initDB()
-
+func loadTemplates() {
 	funcs := template.FuncMap{
-		"num":  func(n int) string { return groupNum(n) },
+		"num":  groupNum,
 		"itoa": strconv.Itoa,
 		"add":  func(a, b int) int { return a + b },
 		"sub":  func(a, b int) int { return a - b },
@@ -270,6 +258,11 @@ func main() {
 	}
 	tmpl = template.Must(template.New("").Funcs(funcs).ParseFiles("templates/index.html", "templates/main.html"))
 
+}
+func main() {
+	applyRuntimeLimits()
+	initDB()
+	loadTemplates()
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
 	r.Use(gin.Recovery())
@@ -286,5 +279,5 @@ func main() {
 	r.GET("/locations", locationsHandler)
 	logPrintf("nginx-report %s on :%s (log_dir=%s db=%s lookup=%v workers=%d queue=%d fileCacheMB=%d)",
 		Version, port, logDir, dbPath, lookupOn, reportWorkers, reportQueueSize, fileCacheBytes>>20)
-	_ = r.Run(":" + port)
+	log.Fatal(r.Run(":" + port))
 }

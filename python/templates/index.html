@@ -87,11 +87,12 @@
     if (url.pathname === '/' || url.pathname === '') url.pathname = '/partial';
     return url;
   }
-  var busy = null;
-  function render(html, url, push, keep) {
+  var busy = null, revision = 0;
+  function render(html, url, push, keep, id) {
     var old = card;
     var at = scrollY;
     function swap() {
+      if (id !== revision) return;
       var tmp = document.createElement('div');
       tmp.innerHTML = html;
       var next = tmp.firstElementChild;
@@ -118,19 +119,25 @@
     if (target.pathname === '/partial') target.pathname = '/';
     var url = partialURL(target.pathname + target.search);
     if (busy) busy.abort();
+    var id = ++revision;
+    clearTimeout(pollTimer);
     busy = new AbortController();
     card.classList.add('busy');
     var started = Date.now();
     var stay = keep !== false;
     fetch(url.pathname + url.search, { headers: { 'X-Partial': '1' }, signal: busy.signal })
-      .then(function (r) { return r.text(); })
+      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); })
       .then(function (html) {
         {# 至少让 busy 动效可见，避免本地极快解析时状态栏一闪而过 #}
         var wait = Math.max(0, 140 - (Date.now() - started));
-        setTimeout(function () { render(html, target.pathname + target.search, push !== false, stay); }, wait);
+        setTimeout(function () { if (id === revision) render(html, target.pathname + target.search, push !== false, stay, id); }, wait);
       })
-      .catch(function (e) { if (e && e.name !== 'AbortError') location.href = target.pathname + target.search; })
-      .then(function () { card.classList.remove('busy'); busy = null; });
+      .catch(function () {
+        if (id !== revision) return;
+        var label = document.getElementById('status-txt');
+        if (label) label.textContent = '报表暂不可用，请稍后重试';
+      })
+      .finally(function () { if (id === revision) { card.classList.remove('busy'); busy = null; } });
   }
   addEventListener('popstate', function () { nav(location.pathname + location.search, false); });
 
@@ -265,11 +272,13 @@
     if (txt && !running) txt.textContent = '已加载完成';
   }
   function poll() {
+    var id = revision;
     if (!pending.size) return;
     Promise.all([
       fetch('/status').then(function (r) { return r.json(); }),
       fetch('/locations?ips=' + encodeURIComponent(Array.from(pending).join(','))).then(function (r) { return r.json(); })
     ]).then(function (res) {
+      if (id !== revision) return;
       var st = res[0], locs = res[1];
       pollFail = 0;
       var dot = document.getElementById('dot'), txt = document.getElementById('status-txt');
@@ -306,13 +315,14 @@
         resolved++;
       });
     }).catch(function () {
-      if (++pollFail > 20) { pending.clear(); return; }
+      if (id === revision && ++pollFail > 20) { pending.clear(); return; }
     }).then(function () {
+      if (id !== revision) return;
       if (pending.size) { pollTimer = setTimeout(poll, 1200); return; }
       {# 属地补齐后静默刷新一次，让分布图和卡片口径一致 #}
       if (resolved > 0 && !refreshed) {
         refreshed = true;
-        setTimeout(function () { nav(location.search, false); }, 800);
+        pollTimer = setTimeout(function () { if (id === revision) nav(location.search, false); }, 800);
       } else {
         setStatus(false);
       }

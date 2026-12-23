@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/netip"
 	"strconv"
 	"strings"
 )
@@ -32,7 +33,7 @@ func atoiFast(s string) (int, bool) {
 // parseTimeLocal 解析 nginx $time_local："11/Dec/2026:00:01:02 +0800"。
 // 修复 0.3.0 在 len==25 时读 s[24:26] 的越界问题。
 func parseTimeLocal(s string) (ts int64, off int, ok bool) {
-	if len(s) < 20 {
+	if len(s) != 26 || s[2] != '/' || s[6] != '/' || s[11] != ':' || s[14] != ':' || s[17] != ':' || s[20] != ' ' || (s[21] != '+' && s[21] != '-') {
 		return
 	}
 	dd, ddOK := atoiFast(s[0:2])
@@ -44,23 +45,33 @@ func parseTimeLocal(s string) (ts int64, off int, ok bool) {
 	if !ddOK || !moOK || !yyyyOK || !hhOK || !mmOK || !ssOK {
 		return
 	}
-	if len(s) >= 26 && s[20] == ' ' && (s[21] == '+' || s[21] == '-') {
-		sh, shOK := atoiFast(s[22:24])
-		sm, smOK := atoiFast(s[24:26])
-		if shOK && smOK {
-			off = sh*3600 + sm*60
-			if s[21] == '-' {
-				off = -off
-			}
-		}
+	sh, shOK := atoiFast(s[22:24])
+	sm, smOK := atoiFast(s[24:26])
+	if !shOK || !smOK || sm > 59 || sh > 14 || (sh == 14 && sm != 0) {
+		return
 	}
-	if hh > 23 || mm > 59 || ss > 59 || dd > 31 || mo < 1 || yyyy < 1970 || yyyy > 9999 {
+	off = sh*3600 + sm*60
+	if s[21] == '-' {
+		off = -off
+	}
+	if hh > 23 || mm > 59 || ss > 59 || !validDate(yyyy, mo, dd) {
 		return
 	}
 	// days from civil (Howard Hinnant 算法)，避免 time.Date 的分配。
 	days := daysFromCivil(yyyy, mo, dd)
 	ts = days*86400 + int64(hh)*3600 + int64(mm)*60 + int64(ss) - int64(off)
 	return ts, off, true
+}
+
+func validDate(y, m, d int) bool {
+	if y < 1970 || y > 9999 || m < 1 || m > 12 || d < 1 {
+		return false
+	}
+	last := [...]int{0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}[m]
+	if m == 2 && y%4 == 0 && (y%100 != 0 || y%400 == 0) {
+		last++
+	}
+	return d <= last
 }
 
 func daysFromCivil(y, m, d int) int64 {
@@ -97,7 +108,8 @@ func validIP(s string) bool {
 				return false
 			}
 		}
-		return true
+		_, err := netip.ParseAddr(s)
+		return err == nil
 	}
 	dots := strings.Count(s, ".")
 	if dots != 3 {
@@ -125,7 +137,7 @@ func validIP(s string) bool {
 }
 
 // parseAccessLine 提取 IP / 时间 / 状态码类别；若行尾带扩展字段 host=xxx 一并取出。
-func parseAccessLine(line string) (ip string, ts int64, cls byte, host string, off int, ok bool) {
+func parseAccessLine(line string) (ip string, ts int64, status uint16, host string, off int, ok bool) {
 	sp := strings.IndexByte(line, ' ')
 	if sp <= 0 {
 		return
@@ -135,7 +147,7 @@ func parseAccessLine(line string) (ip string, ts int64, cls byte, host string, o
 		return
 	}
 	lb := strings.IndexByte(line, '[')
-	if lb < 0 || len(line) < lb+21 {
+	if lb < 0 || len(line) <= lb+27 || line[lb+27] != ']' {
 		return
 	}
 	ts, off, pOk := parseTimeLocal(line[lb+1 : min(len(line), lb+27)])
@@ -146,13 +158,13 @@ func parseAccessLine(line string) (ip string, ts int64, cls byte, host string, o
 	if q1 := strings.IndexByte(line, '"'); q1 > 0 {
 		if rel := strings.IndexByte(line[q1+1:], '"'); rel > 0 {
 			// 状态码紧跟第二个引号之后，取第一个空白分隔字段即可，无需 Fields 全切。
-			rest := line[q1+1+rel+1:]
-			end := strings.IndexByte(rest, ' ')
+			rest := strings.TrimLeft(line[q1+1+rel+1:], " \t")
+			end := strings.IndexAny(rest, " \t")
 			if end < 0 {
 				end = len(rest)
 			}
-			if n, e := atoiFast(rest[:end]); e && n > 99 && n < 600 {
-				cls = byte(n / 100)
+			if n, e := atoiFast(rest[:end]); end == 3 && e && n > 99 && n < 600 {
+				status = uint16(n)
 			}
 		}
 	}

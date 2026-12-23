@@ -229,16 +229,14 @@ func fetchLocationWithSource(ip string) (location, apiName string) {
 // ==================== 后台查询队列（0.4.0：去重 + 有界 + 当前页优先） ====================
 
 type lookupQueue struct {
-	mu       sync.Mutex
-	pending  []string         // 待查询，保持插入顺序
-	queued   map[string]bool  // 已在队列或正在查询
-	cond     *sync.Cond
-	running  bool
-	stopped  bool
-	results  chan string      // 完成一个 IP 通知一次（非阻塞投递）
+	mu      sync.Mutex
+	pending []string        // 待查询，保持插入顺序
+	queued  map[string]bool // 已在队列或正在查询
+	cond    *sync.Cond
+	stopped bool
 }
 
-var lookup = &lookupQueue{queued: map[string]bool{}, results: make(chan string, 256)}
+var lookup = &lookupQueue{queued: map[string]bool{}}
 
 func init() { lookup.cond = sync.NewCond(&lookup.mu); go lookupLoop() }
 
@@ -253,6 +251,14 @@ func (q *lookupQueue) enqueue(ips []string) int {
 		}
 		q.queued[ip] = true
 		q.pending = append(q.pending, ip)
+	}
+	if added := len(ips) - dropped; added > 0 {
+		qMu.Lock()
+		if !qStatus.Running {
+			qStatus = QueryStatus{Running: true}
+		}
+		qStatus.Total += added
+		qMu.Unlock()
 	}
 	q.mu.Unlock()
 	q.cond.Signal()
@@ -280,7 +286,7 @@ func lookupLoop() {
 			return
 		}
 		if r, ok := dbGet(ip); ok && (r.Location != "" || r.Failed) {
-			notifyLookupDone()
+			lookup.finish(ip)
 			continue
 		}
 		delay := time.Second
@@ -294,7 +300,7 @@ func lookupLoop() {
 			qStatus.Retry = attempt
 			qStatus.NextRetry = 0
 			qMu.Unlock()
-			if loc != "" {
+			if loc != "" || attempt == maxRetry-1 {
 				break
 			}
 			qMu.Lock()
@@ -310,31 +316,21 @@ func lookupLoop() {
 		} else {
 			dbFail(ip)
 		}
-		lookup.mu.Lock()
-		delete(lookup.queued, ip)
-		lookup.mu.Unlock()
-		notifyLookupDone()
+		lookup.finish(ip)
 		time.Sleep(20 * time.Millisecond)
 	}
 }
 
-var resultNotifyMu sync.Mutex
-var resultNotify []func()
-
-// onLookupDone 注册完成回调（页面轮询用）；0.4.0 起 HTTP 轮询仍以 /status 为主，此通道预留。
-func onLookupDone(fn func()) {
-	resultNotifyMu.Lock()
-	resultNotify = append(resultNotify, fn)
-	resultNotifyMu.Unlock()
-}
-
-func notifyLookupDone() {
-	resultNotifyMu.Lock()
-	fns := append([]func(){}, resultNotify...)
-	resultNotifyMu.Unlock()
-	for _, fn := range fns {
-		fn()
-	}
+func (q *lookupQueue) finish(ip string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	delete(q.queued, ip)
+	qMu.Lock()
+	defer qMu.Unlock()
+	qStatus.Done++
+	qStatus.Running = len(q.queued) > 0
+	qStatus.Retry = 0
+	qStatus.NextRetry = 0
 }
 
 // updateQueryStatus 供页面组装时读取运行状态。
